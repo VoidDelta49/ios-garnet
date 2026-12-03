@@ -70,6 +70,14 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
+**Kernel boot g2 (2026-12-03 21:39:36, fastboot boot, RAM only; RESULT PENDING the user's photo):**
+g1's kernel/ADT + RAM disk = tools/sweet-init.S (clang -target arm64-apple-ios16.0 + tools/mkinit.py ->
+shim/out/sweet-init, served by mockfs as /sbin/launchd), payload `mkpayload.py --ramdisk`, image
+shim/out/shim-boot-g2.img (sha256 141c36f6...). cmdline = g1's with `rd=md0` instead of
+`rd=ufsroot0 ufsroot=iosroot` (storage not used). Slot b before boot. Expect: BSD root: md0 ->
+load_init_program -> `*** SWEET userspace: init running as PID 1 ***` -> `still alive` every 5 s.
+User keeps Android's data (will use the phone 2026-12-04): the carve waits until they can spare it.
+
 **Kernel boot g1 (2026-12-03 21:35:14): XNU RUNS ON GARNET (photo from the user, observed).**
 Panic screen, exactly the expected end: `SWEET UFS: device power mode Active (SSU to W-LUN 0xD0): ok`,
 `SWEET UFS: no GPT partition named "iosroot"`, then `panic: IOFindBSDRoot: SWEET UFS root ufsroot0
