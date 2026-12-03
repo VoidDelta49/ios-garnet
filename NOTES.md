@@ -70,7 +70,20 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
-**Kernel boot g2 (2026-12-03 21:39:36, fastboot boot, RAM only; RESULT PENDING the user's photo):**
+**Kernel boot g2 (2026-12-03 21:39:36): USERSPACE PID 1 RUNS ON GARNET (user's photo, observed).**
+`Added memory device md0/rmd0` -> `BSD root: md0, major 1, minor 0` -> load_init_program
+(/usr/appleinternal/sbin/launchd.development absent, then /sbin/launchd) -> `*** SWEET userspace:
+init running as PID 1 ***` -> `SWEET init: still alive` x5+, no panic. Also on screen: 8/8 CPUs via
+PSCI CPU_ON (mpidr 0x0-0x700, SGI1 OK, entry_pa 0x9014b2000), SWEET AMFI + Sandbox stand-ins
+registered, SWEET HFS registered, mbinit 96 MB, IOCoreSurfaceRoot, HID buttons + touch services
+registered, battery static fallback, CPUFREQ "perf state NOT set (kunzite, unverified offset)" for
+A55 1958 MHz / A78 2400 MHz. Framebuffer: `SWEET FB: AppleCLCD 1220x2712 stride 4880 at 0xb8000000,
+default surface 1, presented as 1220x2712` and `modes published: 1220x2712 at 60 Hz` = the native
+fallback predicted for kernels without 1002 (canvas ignored). `SWEET FB: DSI0 ctrl 0x1f7, brightness
+.. DCS 0x51` = the kernel touched the real DSI0 (brightness DCS); panel stayed fine.
+Console wraps at ~76 columns = 1216 px of 16-px cells, so it does use the full 1220 width: the
+"narrower" look in g1's photo was the camera angle (g1 note corrected).
+Recipe (was: result pending):
 g1's kernel/ADT + RAM disk = tools/sweet-init.S (clang -target arm64-apple-ios16.0 + tools/mkinit.py ->
 shim/out/sweet-init, served by mockfs as /sbin/launchd), payload `mkpayload.py --ramdisk`, image
 shim/out/shim-boot-g2.img (sha256 141c36f6...). cmdline = g1's with `rd=md0` instead of
@@ -87,8 +100,7 @@ iBoot version garnet-shim, Darwin 22.6.0 xnu-8796.141.3, kernel UUID 658E7C7C-9A
 mach_absolute_time 0x33e66e99 (~45 s), kernel text base 0xfffffe0007004000. So: shim payload hand-off,
 16K MMU, 6 GiB high RAM window, GIC/timer, SMP via PSCI, framebuffer console and the UFS driver
 (read only) all work on garnet with the unmodified kunzite kernel. Nothing written.
-Observation (unchecked): the console text looks narrower than the panel in the photo, maybe
-kunzite's 1080 width; check on the next boot. Next real step needs a root: carve iosroot (wipes Android)
+(g1's "console narrower than the panel" was the photo: g2 shows ~76 columns = full 1220 px.) Next real step needs a root: carve iosroot (wipes Android)
 + flash an iOS root image.
 Recipe (was: result pending):
 kernel = upstream CI artifact xnu-boot-60 (mkukarin01 run 40140073258, sha256 2171df42..., patches
