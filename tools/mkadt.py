@@ -29,6 +29,10 @@ GICR, GICR_SIZE = 0x17260000, 0x100000
 FB, FB_SIZE = 0xb8000000, 0x2b00000
 SWEET_ECID = 0x4b554e5a49544501  # 'KUNZITE' + 1, synthetic
 FB_W, FB_H, FB_STRIDE = 1080, 2392, 1080 * 4
+# The display presented to iOS (disp0 canvas-width/height; kernel patch 1002 reads the same
+# node). It must cover the panel: the centered panel-sized part of it is shown. Default: the
+# iPhone X (the userland's own device), 1125x2436 = 375x812 points @3x.
+CANVAS_W, CANVAS_H = 1125, 2436
 # Internal UFS host (ufshc@1d84000 "ufs_mem"); QEMU virt has none
 UFS, UFS_SIZE = 0x01d84000, 0x3000
 TIMEBASE = 19200000
@@ -50,6 +54,7 @@ def load_board(path):
     The profile's RAM window is used as is (--highmem is then ignored)."""
     global PHYS_BASE, MEM_SIZE, HIGH_PHYS_BASE, HIGH_MEM_SIZE, GICD, GICD_SIZE, GICR, GICR_SIZE
     global FB, FB_SIZE, FB_W, FB_H, FB_STRIDE, UFS, UFS_SIZE, TIMEBASE, VTIMER_INTID, BOARD_NAME
+    global CANVAS_W, CANVAS_H
     import json
     b = json.load(open(path))
     n = lambda k: int(b[k], 0) if isinstance(b[k], str) else int(b[k])
@@ -70,6 +75,11 @@ def load_board(path):
     TIMEBASE = n('timebase') if b.get('timebase') else TIMEBASE
     VTIMER_INTID = n('vtimer_intid') if b.get('vtimer_intid') else VTIMER_INTID
     BOARD_NAME = b['name']
+    if b.get('canvas_w') and b.get('canvas_h'):
+        CANVAS_W, CANVAS_H = n('canvas_w'), n('canvas_h')
+    if FB_W > CANVAS_W or FB_H > CANVAS_H:
+        raise SystemExit(f'{path}: the {FB_W}x{FB_H} panel does not fit the {CANVAS_W}x{CANVAS_H} canvas: '
+                         'set canvas_w/canvas_h to a real iPhone size that covers it (or use --native)')
     if MEM_SIZE < 0x30000000:
         print(f'warning: {path}: only {MEM_SIZE >> 20} MiB of RAM for XNU', file=sys.stderr)
     if not b.get('verified'):
@@ -236,11 +246,12 @@ def build(seed=None, qemu=False, highmem=False, native=False, wlan=False):
             ph(),
             ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            # --native: present the real 1080x2392 panel (needed for direct MDP scanout,
+            # --native: present the real panel (needed for direct MDP scanout,
             # which must match the canvas: sweetfb_native=1 with a 1125x2436 canvas makes
-            # backboardd ask for a hardware scaler that does not exist)
-            ('canvas-width', u32(FB_W if native else 1125)),
-            ('canvas-height', u32(FB_H if native else 2436)),
+            # backboardd ask for a hardware scaler that does not exist).
+            # Otherwise the board's canvas (CANVAS_W/H, boards/*.json canvas_w/canvas_h).
+            ('canvas-width', u32(FB_W if native else CANVAS_W)),
+            ('canvas-height', u32(FB_H if native else CANVAS_H)),
         ])])
 
     fbcon = node('sweet-fbcon', [

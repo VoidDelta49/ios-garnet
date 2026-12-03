@@ -1,0 +1,238 @@
+garnet: the presented display size comes from the ADT canvas, and touch takes the panel geometry from the
+framebuffer. garnet's panel is 1220x2712 (live FDT, shim boots #1/#2), larger than the iPhone X canvas
+(1125x2436): AppleCLCD fell back to presenting the bare panel while mkadt.py still wrote 1125x2436 into
+/arm-io/disp0, so IOMobileFramebuffer.framework (which reads canvas-width/height from that node) and the
+kernel disagreed, and SweetHIDTouch kept mapping a 1080x2400 panel into 1125x2436.
+- AppleCLCD::start reads canvas-width/canvas-height from its provider (the disp0 nub; absent = the iPhone X
+  default); a canvas that covers the panel is presented with the panel centered in it, as before. One that
+  does not is logged and the panel is presented.
+- sweet_fb_geometry() hands panel size, presented size and panel origin to SweetHID.cpp, which drops its
+  1080/2400/1125/2436 constants (old mapping kept only until the framebuffer has started).
+- kunzite_touch.c: KT_HID_YOFF 4 -> 0; the +4 corrected the old +18 (2400-row) offset to the real 22 for
+  the 2392-row panel, which the HID now uses itself.
+Not built or booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index a4fac0e..619e75c 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -142,10 +142,11 @@ void kunzite_touch_init(void);
+ #define KT_W             1080
+ #define KT_H             2392
+ /*
+- * SweetHIDTouch maps y onto the 2436-row iPhone X display as y + 18 (a
+- * 2400-row panel), SweetFramebuffer places this 2392-row panel at row 22.
++ * Was 4: SweetHIDTouch mapped y as on a 2400-row panel (+18) while
++ * SweetFramebuffer places this 2392-row panel at row 22. garnet-1002: the HID
++ * takes the panel's real origin from the framebuffer, so no correction here.
+  */
+-#define KT_HID_YOFF      4
++#define KT_HID_YOFF      0
+ 
+ static struct {
+ 	vm_offset_t gcc, tlmm, se, qup, rsc, db;
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index fa78e2d..8f7bfc8 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -144,6 +144,8 @@ enum {
+  * presented as the iPhone X panel, 1125x2436 (375x812 points @3x), and the
+  * centered 1080x2400 part of it is shown on the 1080x2400 panel.
+  * Boot-arg sweetfb_native=1 presents the real panel size instead.
++ * garnet-1002: the ADT's disp0 canvas-width/height override this default
++ * (garnet: 1220x2712 panel inside a 1284x2778 canvas, 428x926 points @3x).
+  */
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+@@ -309,6 +311,42 @@ public:
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
++/* garnet-1002: a u32 property of the disp0 nub (absent or short: dflt) */
++static uint32_t
++sweet_fb_adt_u32(IOService *provider, const char *key, uint32_t dflt)
++{
++	OSData *d = provider ? OSDynamicCast(OSData, provider->getProperty(key)) : NULL;
++	if (d == NULL || d->getLength() < sizeof(uint32_t)) {
++		return dflt;
++	}
++	uint32_t v;
++	memcpy(&v, d->getBytesNoCopy(), sizeof(v));
++	return v ? v : dflt;
++}
++
++/*
++ * garnet-1002: the panel and presented geometry for the touch path (SweetHID.cpp), which used
++ * to repeat the sweet 1080x2400 / iPhone X numbers. False until AppleCLCD has started.
++ */
++static volatile uint32_t sweet_fb_geom_ready;
++static uint32_t sweet_fb_geom[4];               /* panel w, h; presented w, h */
++static int32_t  sweet_fb_geom_off[2];           /* panel origin in the presented display */
++
++extern "C" bool
++sweet_fb_geometry(uint32_t *pw, uint32_t *ph, uint32_t *lw, uint32_t *lh, int32_t *ox, int32_t *oy)
++{
++	if (!sweet_fb_geom_ready) {
++		return false;
++	}
++	*pw = sweet_fb_geom[0];
++	*ph = sweet_fb_geom[1];
++	*lw = sweet_fb_geom[2];
++	*lh = sweet_fb_geom[3];
++	*ox = sweet_fb_geom_off[0];
++	*oy = sweet_fb_geom_off[1];
++	return true;
++}
++
+ bool
+ AppleCLCD::start(IOService *provider)
+ {
+@@ -332,15 +370,36 @@ AppleCLCD::start(IOService *provider)
+ 	}
+ 	int native = 0;
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
++	/*
++	 * garnet-1002: the presented size is the ADT's canvas-width/canvas-height (mkadt.py writes
++	 * them from the board profile; IOMobileFramebuffer.framework reads the same two values, so
++	 * kernel and userland cannot disagree). Absent: the iPhone X size. The canvas must cover
++	 * the panel (the centered panel-sized part of it is shown); otherwise the panel is presented.
++	 */
++	uint32_t cw = sweet_fb_adt_u32(provider, "canvas-width", SWEET_FB_LOGICAL_W);
++	uint32_t ch = sweet_fb_adt_u32(provider, "canvas-height", SWEET_FB_LOGICAL_H);
+ 	fLogicalW = fWidth;
+ 	fLogicalH = fHeight;
+-	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
+-		fLogicalW = SWEET_FB_LOGICAL_W;
+-		fLogicalH = SWEET_FB_LOGICAL_H;
++	if (!native && fWidth <= cw && fHeight <= ch) {
++		fLogicalW = cw;
++		fLogicalH = ch;
++	} else if (!native && (cw != fWidth || ch != fHeight)) {
++		IOLog("SWEET FB: canvas %ux%u does not cover the %ux%u panel; presenting the panel "
++		    "(the ADT canvas disagrees: fix the board profile)\n", cw, ch, fWidth, fHeight);
+ 	}
+ 	/* x rounded down to 4 pixels: the panel window must start 16-byte aligned (MDP fetch) */
+ 	fOffX = ((int32_t)(fLogicalW - fWidth) / 2) & ~3;
+ 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
++	sweet_fb_geom[0] = fWidth;
++	sweet_fb_geom[1] = fHeight;
++	sweet_fb_geom[2] = fLogicalW;
++	sweet_fb_geom[3] = fLogicalH;
++	sweet_fb_geom_off[0] = fOffX;
++	sweet_fb_geom_off[1] = fOffY;
++	__asm__ volatile("dmb ish" ::: "memory");
++	sweet_fb_geom_ready = 1;
++	IOLog("SWEET FB: panel %ux%u presented as %ux%u, panel at (%d,%d)\n",
++	    fWidth, fHeight, fLogicalW, fLogicalH, fOffX, fOffY);
+ 	fLock = IOLockAlloc();
+ 	fClients = OSArray::withCapacity(4);
+ 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index d2f4fa1..e50352b 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -367,7 +367,8 @@ protected:
+ 	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 2; }
+ private:
+ 	IOLock *fLock;
+-	int fLogicalW, fLogicalH, fOffX, fOffY;
++	int fPanelW, fPanelH, fLogicalW, fLogicalH, fOffX, fOffY;
++	void geometry(void);
+ 	bool fDown[SWEET_TOUCH_FINGERS];
+ 	bool fEdge[SWEET_TOUCH_FINGERS];
+ 	IOFixed fX[SWEET_TOUCH_FINGERS];
+@@ -377,6 +378,9 @@ OSDefineMetaClassAndStructors(SweetHIDTouch, IOHIDEventService);
+ 
+ static SweetHIDButtons *gSweetButtons;
+ static SweetHIDTouch *gSweetTouch;
++/* iokit/Kernel/arm/SweetFramebuffer.cpp (garnet-1002); false until AppleCLCD started */
++extern "C" bool sweet_fb_geometry(uint32_t *pw, uint32_t *ph, uint32_t *lw, uint32_t *lh,
++    int32_t *ox, int32_t *oy);
+ 
+ bool
+ SweetHIDButtons::start(IOService *provider)
+@@ -432,12 +436,7 @@ SweetHIDTouch::start(IOService *provider)
+ 	if (!fLock || !IOHIDEventService::start(provider)) {
+ 		return false;
+ 	}
+-	int native = 0;
+-	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+-	fLogicalW = native ? 1080 : 1125;
+-	fLogicalH = native ? 2400 : 2436;
+-	fOffX = ((fLogicalW - 1080) / 2) & ~3;           /* as SweetFramebuffer.cpp */
+-	fOffY = (fLogicalH - 2400) / 2;
++	fPanelW = 0;    /* geometry(): from the framebuffer once it has started */
+ 	/* The digitizer covers the main display (backboardd maps it 1:1). */
+ 	setProperty("DisplayIntegrated", kOSBooleanTrue);
+ 	setProperty("SurfaceWidth", (unsigned long long)(68 << 16), 32);	/* mm, 16.16 */
+@@ -448,6 +447,40 @@ SweetHIDTouch::start(IOService *provider)
+ 	return true;
+ }
+ 
++/*
++ * garnet-1002: panel pixels -> presented display, from SweetFramebuffer.cpp (the ADT canvas)
++ * instead of the sweet numbers. Before the framebuffer is up (no touch consumer yet anyway)
++ * the old sweet/iPhone X mapping stands in.
++ */
++void
++SweetHIDTouch::geometry(void)
++{
++	uint32_t pw, ph, lw, lh;
++	int32_t ox, oy;
++
++	if (fPanelW) {
++		return;
++	}
++	if (sweet_fb_geometry(&pw, &ph, &lw, &lh, &ox, &oy) && pw && ph && lw && lh) {
++		fPanelW = (int)pw;
++		fPanelH = (int)ph;
++		fLogicalW = (int)lw;
++		fLogicalH = (int)lh;
++		fOffX = ox;
++		fOffY = oy;
++		IOLog("SWEET HID: touch maps %dx%d panel into %dx%d at (%d,%d)\n",
++		    fPanelW, fPanelH, fLogicalW, fLogicalH, fOffX, fOffY);
++		return;
++	}
++	int native = 0;
++	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
++	fLogicalW = native ? 1080 : 1125;
++	fLogicalH = native ? 2400 : 2436;
++	fOffX = ((fLogicalW - 1080) / 2) & ~3;           /* as SweetFramebuffer.cpp */
++	fOffY = (fLogicalH - 2400) / 2;
++	/* fPanelW stays 0: asked again on the next touch */
++}
++
+ void
+ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ {
+@@ -458,12 +491,14 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	if (finger < 0 || finger >= SWEET_TOUCH_FINGERS) {
+ 		return;
+ 	}
+-	x = x < 0 ? 0 : (x > 1079 ? 1079 : x);
+-	y = y < 0 ? 0 : (y > 2399 ? 2399 : y);
+-
+ 	IOLockLock(fLock);
++	geometry();
++	int maxX = (fPanelW ? fPanelW : 1080) - 1, maxY = (fPanelH ? fPanelH : 2400) - 1;
++	x = x < 0 ? 0 : (x > maxX ? maxX : x);
++	y = y < 0 ? 0 : (y > maxY ? maxY : y);
++
+ 	bool was = fDown[finger];
+-	/* Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp). */
++	/* Panel pixels -> the presented display (SweetFramebuffer.cpp, geometry()). */
+ 	IOFixed nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
+ 	IOFixed ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
+ 	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
+@@ -472,8 +507,8 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 		return;
+ 	}
+ 	if (!was && down) {
+-		fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > 1079 - SWEET_TOUCH_EDGE_PX ||
+-		    y < SWEET_TOUCH_EDGE_PX || y > 2399 - SWEET_TOUCH_EDGE_PX;
++		fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > maxX - SWEET_TOUCH_EDGE_PX ||
++		    y < SWEET_TOUCH_EDGE_PX || y > maxY - SWEET_TOUCH_EDGE_PX;
+ 	}
+ 
+ 	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);

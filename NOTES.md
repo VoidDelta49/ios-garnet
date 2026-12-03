@@ -57,11 +57,33 @@ run on a garnet yet: no phone was connected while it was written.
 - PSCI system reset after 3 min returned to Android on slot B. HOLD=1 build added.
 => Milestones 1 (own code runs), 2 (picture) and the storage half of 5 work on garnet.
 
-**Next concrete action:** with the phone: `garnet-dualboot.sh check`, `backup`, `dump`;
-replace boards/garnet.json from the live FDT; boot the diagnostics shim once with
-`fastboot boot shim/out/shim-boot.img` (no payload) and read the screen.
-Kernel TODOs: panel size constants in patches 0010/0046/0061/0114/0142; touch (0967) and
-keys (0966) against garnet's nodes.
+(check/backup/dump and the profile update above are done; commit fb27f6b.)
+
+**Kernel patch 1002 (2026-12-03, written, NOT built or booted):** `xnu/patches/1002-garnet-adt-canvas-geometry.patch`.
+- Problem found: the panel (1220x2712) is bigger than the iPhone X canvas, so AppleCLCD fell back to
+  presenting the bare panel while mkadt.py still wrote 1125x2436 into /arm-io/disp0, which
+  IOMobileFramebuffer.framework reads -> kernel and userland disagreed. SweetHIDTouch hard-coded
+  1080x2400 -> 1125x2436.
+- Fix: AppleCLCD reads canvas-width/height from the disp0 nub (default iPhone X); exports
+  sweet_fb_geometry() and SweetHID takes panel size/canvas/origin from it; kunzite_touch.c
+  KT_HID_YOFF 4 -> 0 (the +4 patched the old 18-vs-22 row mismatch; on kunzite the HID now gets 22).
+- mkadt.py: canvas from boards/*.json canvas_w/canvas_h (refuses a canvas smaller than the panel).
+  garnet: **1284x2778** (428x926 pt @3x, iPhone 12/13 Pro Max / 14 Plus): smallest iOS 16 canvas
+  covering the panel; 32 px cut each side, 33 rows top/bottom. GUESS: /product is still D22AP
+  (artwork 2436); whether UIKit's status bar/layout is right on that canvas needs a boot.
+  Fallback if it looks wrong: `--native` (1220x2712, no iPhone size) or try artwork subtype 2778.
+- Checked: the patch applies on xnu-8796.141.3 + all 246 patches (0031/0041 need the HFS staging
+  script and were skipped locally); garnet ADT has canvas 1284x2778, kunzite ADT still 1125x2436;
+  tools/test-fdtinfo.sh passes; shim builds. No compile of the two .cpp files (no buildtree here).
+- Left as is: early console (sweet_early.c 0010/0142: 1080x2400 at 0x9c000000/0x5c000000 compiled
+  in, the same on kunzite; garnet's splash is the same 0xb8000000 as kunzite's).
+
+**Next concrete action:** CI kernel build with 1002. `origin` is mkukarin01/ios-topaz-experiments
+(not the user's); the user needs to say which fork to push `garnet` to (GARNET.md:
+`gh workflow run xnu.yml -R YOU/ios-garnet --ref garnet`). Then: payload + mkadt --board garnet,
+`fastboot boot` (RAM only) and read the "SWEET FB: panel ... presented as" log line.
+Still TODO for input: touch is FocalTech FT3683G (0967 Goodix does not fit: new SPI driver,
+IRQ GPIO98, reset GPIO96, L9E); keys 0966 vs PMK8350 PON / gpio-keys.
 
 ---
 
