@@ -22,6 +22,41 @@ run on a garnet yet: no phone was connected while it was written.
 - userdata (so iosroot) is on LUN 0 (sda); vtimer INTID 27; video-mode panel.
 - `fastboot flash iosroot` / `fastboot -w` behave on garnet's ABL.
 
+**The user's phone (2026-12-03), observed with root (KernelSU Next, adb root), nothing written:**
+- garnet_global 2312DRA50G running **crDroid 17.0**; the stock-looking props (locked,
+  green, Android on HyperOS) are Play Integrity spoofing. /proc/bootconfig says
+  verifiedbootstate=orange (unlocked). **Android is on slot B** -> the shim goes to boot_a.
+- 12 GB RAM, UFS LUN 0 = 474.5 GiB, 4096-byte sectors. userdata = sda34, LBA
+  3209728..124389370 (462.26 GiB), the LAST partition on sda: carve precondition met.
+  boot_a sde14 / boot_b sde42 (slot LUN sde), persist sdf7, xbl_a sdb1, no init_boot.
+- boot_a: inactive prio3 tries6 successful bootable; boot_b: ACTIVE prio3 tries6
+  successful bootable (read by the real aarch64 slotswitch: **it runs on the phone**).
+  Oddity: vbmeta_system_b (sda) attr byte 0xff = active+unbootable under the Qualcomm
+  layout while B runs; ABL uses boot_*, which is consistent, so treated as stale.
+- Live FDT (dtb/garnet-live.dtb): **identical to kunzite** for RAM bank 0x900000000+6G,
+  GICD 0x17200000 / GICR 0x17260000, UFS 0x1d84000, splash 0xb8000000+0x2b00000, MPIDRs
+  0x000-0x700, timer 19.2 MHz, DT vtimer INTID 27. Only the panel differs: 1220x2712,
+  every one of the 103 panel nodes is DSC **video mode** (active:
+  qcom,mdss_dsi_n16_36_0d_0a_dsc_vid). boards/garnet.json now holds these.
+- **Touch is different hardware:** FocalTech FT3683G (driver fts_ts bound to spi1.0,
+  dmesg shows reports), on the same SPI SE as kunzite (QUP1 SE3 0xa8c000) but IRQ GPIO98,
+  reset GPIO96, AVDD PM6150L L9E 3.3 V, IOVDD = fixed regulator enabled by PM6150L GPIO3.
+  FocalTech super-resolution x16 (display-coords 19520x43392). Patch 0967 (Goodix
+  GT9916K, GPIO65/131, L7E, GPIO38) does NOT fit: needs a FocalTech SPI driver.
+- Keys: power = PMK8350 PON over SPMI (qcom,spmi@c42d000), volume = gpio-keys.
+- Full backup: backup/full-20261203-210916 (both slots, all LUN GPTs, persist/modemst).
+
+**Shim boot #1/#2 on garnet (2026-12-03, fastboot boot, RAM only, nothing written):**
+- ABL accepted the kunzite-style boot v4 image (payload-after-_end layout) and ran it.
+- Framebuffer 0xb8000000 at 1220x2712: text renders (yellow on red diagnostics screen).
+- Boot core Cortex-A55 MIDR 412FD050, MPIDR 81000000, MMFR0 tg16=1 (16K granule OK).
+- INITRD (vendor ramdisk) at 0xB754A000-0xB7FFE700, just below the framebuffer.
+- UFS 0x1d84000: ver 0x300, hce=1 hcs=0x10F (ABL leaves it up), TUR/LUN0-5/CAP/READ rc 0;
+  LUN0 lastlba 0x076A07FF blk 0x1000; GPT entries read; userdata lba 0x30FA00
+  (= Android's 3209728), super 0xCFA00. Log viewer: "no iosroot in the GPT" (correct).
+- PSCI system reset after 3 min returned to Android on slot B. HOLD=1 build added.
+=> Milestones 1 (own code runs), 2 (picture) and the storage half of 5 work on garnet.
+
 **Next concrete action:** with the phone: `garnet-dualboot.sh check`, `backup`, `dump`;
 replace boards/garnet.json from the live FDT; boot the diagnostics shim once with
 `fastboot boot shim/out/shim-boot.img` (no payload) and read the screen.

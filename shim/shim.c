@@ -609,9 +609,17 @@ void shim_main(uint64_t dtb)
 	test_ufs();
 	con_skip();
 	/* Keep the probe results on screen (later tests clear it); reset after 3 min. */
+#ifdef SHIM_HOLD
+	/* HOLD=1 shim/build.sh: keep the results up until the user leaves
+	 * (Power + Volume down -> fastboot, or a long Power press). */
+	con_str("UFS", "probe done, HOLDING: Power+VolDown to exit");
+	for (;;)
+		__asm__ volatile("wfe");
+#else
 	con_str("UFS", "probe done, reset in ~3 min");
 	delay_ms(180000);
 	reset(20);
+#endif
 
 	stage = "fill off";
 	uint64_t fill_off = ticks_fill(RED);

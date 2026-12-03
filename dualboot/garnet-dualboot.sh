@@ -147,7 +147,7 @@ cmd_dump() {
 cmd_backup() {
 	check_garnet_adb
 	local dir; dir="$BACKUP/full-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$dir"
-	for p in persist modemst1 modemst2 fsg fsc boot_a boot_b init_boot_a vendor_boot_a dtbo_a vbmeta_a; do
+	for p in persist modemst1 modemst2 fsg fsc boot_a boot_b init_boot_a init_boot_b vendor_boot_a vendor_boot_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b; do
 		if rsh1 "test -e /dev/block/by-name/$p && echo y" | grep -q y; then
 			rsh "dd if=/dev/block/by-name/$p bs=1M 2>/dev/null" > "$dir/$p.img"; echo "  $p.img $(du -h "$dir/$p.img" | cut -f1)"
 		fi

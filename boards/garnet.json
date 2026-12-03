@@ -1,9 +1,9 @@
 {
   "name": "garnet",
   "verified": false,
-  "source": "PROVISIONAL: kunzite values (same parrot SoC family) + garnet panel. Replace with: tools/fdtinfo.py dtb/garnet-live.dtb --json boards/garnet.json",
-  "phys_base": "0xa8000000",
-  "mem_size": "0x38000000",
+  "source": "live FDT of a garnet_global 2312DRA50G (crDroid 17), tools/fdtinfo.py, 2026-12-03; panel from msm_drm.dsi_display0 (all 103 panel nodes are 1220x2712 video mode)",
+  "phys_base": "0x900000000",
+  "mem_size": "0x180000000",
   "gicd": "0x17200000",
   "gicd_size": "0x10000",
   "gicr": "0x17260000",
@@ -26,5 +26,27 @@
     "0x600",
     "0x700"
   ],
-  "root_partition": "iosroot"
+  "root_partition": "iosroot",
+  "touch": {
+    "chip": "FocalTech FT3683G (driver fts_ts; DT also lists goodix,gt9916S for other panels)",
+    "bus": "SPI QUP1 SE3 0xa8c000 (same SE as kunzite)",
+    "irq_gpio": 98,
+    "reset_gpio": 96,
+    "avdd": "PM6150L L9E 3.3V (RPMh ldoe9)",
+    "iovdd": "regulator-fixed touch_vddio, enable PM6150L GPIO3",
+    "coords": "super-resolution x16: 19520x43392 -> 1220x2712"
+  },
+  "keys": {
+    "power": "PMK8350 PON over SPMI (qcom,spmi@c42d000)",
+    "volume": "gpio-keys node /soc/gpio_keys"
+  },
+  "confirmed_by_shim_boot": {
+    "date": "2026-12-03",
+    "how": "fastboot boot of the diagnostics shim (HOLD=1), photo of the screen",
+    "fb_base_and_size": "0xb8000000, 1220x2712: text drawn correctly",
+    "ufs": "0x1d84000 UFSHCI 3.0, left enabled by ABL; TUR + LUN0-5 + READ ok; LUN0 4096 B x 0x76A0800 blocks",
+    "gpt_over_shim_ufs": "userdata LBA 0x30FA00, super 0xCFA00 = same as Android",
+    "boot_core": "Cortex-A55 MIDR 0x412FD050, MPIDR 0x81000000, TGran16 supported",
+    "psci_reset": "works (3-minute reset returned to Android slot B)"
+  }
 }

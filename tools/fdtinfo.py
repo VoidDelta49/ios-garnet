@@ -281,7 +281,7 @@ def main():
             print('  -', t, file=sys.stderr)
     if '--json' in sys.argv:
         out = sys.argv[sys.argv.index('--json') + 1]
-        name = out.rsplit('/', 1)[-1].rsplit('.', 1)[0]
+        name = out.rsplit('/', 1)[-1].rsplit('.', 1)[0].removesuffix('-board')
         json.dump(board_profile(info, name), open(out, 'w'), indent=2)
         print(f'\nwrote {out} (verified=false until a boot confirms it)', file=sys.stderr)
 
