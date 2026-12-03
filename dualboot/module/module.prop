@@ -1,0 +1,6 @@
+id=garnet_dualboot
+name=iOS dual boot (garnet)
+version=0.1
+versionCode=1
+author=ios-garnet
+description=Action button: reboot into iOS once. Any reboot from iOS returns to Android. Shell: reboot-ios [--status|--cancel|N]

@@ -1,9 +1,10 @@
 #pragma once
 #include <stdint.h>
 
-#define FB_BASE		0xb8000000UL	/* reserved-memory cont_splash_region (kunzite live FDT) */
-#define FB_W		1080
-#define FB_H		2400
+#include "board.h"	/* generated: tools/mkboardh.py boards/$BOARD.json */
+#define FB_BASE		BOARD_FB_BASE	/* reserved-memory cont_splash_region (live FDT) */
+#define FB_W		BOARD_FB_W
+#define FB_H		BOARD_FB_H
 #define FB_STRIDE	(FB_W * 4)	/* a8r8g8b8, matches mainline simplefb */
 
 #define RED	0xffff0000U

@@ -1,0 +1,30 @@
+{
+  "name": "garnet",
+  "verified": false,
+  "source": "PROVISIONAL: kunzite values (same parrot SoC family) + garnet panel. Replace with: tools/fdtinfo.py dtb/garnet-live.dtb --json boards/garnet.json",
+  "phys_base": "0xa8000000",
+  "mem_size": "0x38000000",
+  "gicd": "0x17200000",
+  "gicd_size": "0x10000",
+  "gicr": "0x17260000",
+  "gicr_size": "0x100000",
+  "fb_base": "0xb8000000",
+  "fb_size": "0x2b00000",
+  "fb_w": 1220,
+  "fb_h": 2712,
+  "ufs": "0x1d84000",
+  "ufs_size": "0x3000",
+  "timebase": 19200000,
+  "vtimer_intid": 27,
+  "cpu_mpidrs": [
+    "0x0",
+    "0x100",
+    "0x200",
+    "0x300",
+    "0x400",
+    "0x500",
+    "0x600",
+    "0x700"
+  ],
+  "root_partition": "iosroot"
+}

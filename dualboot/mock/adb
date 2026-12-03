@@ -1,0 +1,30 @@
+#!/bin/bash
+# Mock adb for dualboot/test-script.sh: a "phone" whose LUN 0 is $FAKE/dev/block/sda
+# (a disk image) and whose boot LUN is $FAKE/dev/block/sde. Commands run locally
+# with /dev/block and /data/local/tmp redirected into $FAKE.
+set -e
+: "${FAKE:?}"
+fix() { sed -e "s#/dev/block#$FAKE/dev/block#g" -e "s#/data/local/tmp#$FAKE/tmp#g"; }
+case "$1" in
+get-state) echo device ;;
+reboot) echo "bootloader" > "$FAKE/mode" ;;
+push) shift; [ "$1" = -q ] && shift; n=$#; dst=${!n}; dst=$(echo "$dst" | fix)
+      for ((i=1; i<n; i++)); do
+	src=${!i}
+	# the phone's slotswitch is aarch64: run the host build of the same source instead
+	[ "$(basename "$src")" = slotswitch ] && src=$(dirname "$src")/slotswitch-host
+	if [ -d "$dst" ]; then cp "$src" "$dst/$(basename "${!i}")"; else cp "$src" "$dst"; fi
+      done ;;
+shell|exec-out)
+	shift; cmd="$*"
+	case "$cmd" in
+	"id -u") echo 0 ;;
+	"getprop ro.product.device") echo garnet ;;
+	"getprop ro.boot.slot_suffix") echo _a ;;
+	"getprop ro.build.version.release") echo 15 ;;
+	readlink*|*"&& echo"*|*"|| echo"*|ls*)	# text answers: report phone paths, as a phone would
+		PATH="$FAKE/bin:$PATH" bash -c "$(echo "$cmd" | fix)" | sed "s#$FAKE##g" ;;
+	*) PATH="$FAKE/bin:$PATH" bash -c "$(echo "$cmd" | fix)" ;;
+	esac ;;
+*) echo "mock adb: unsupported $*" >&2; exit 1 ;;
+esac

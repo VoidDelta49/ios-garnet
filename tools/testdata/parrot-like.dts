@@ -1,0 +1,32 @@
+/* Synthetic parrot-style tree for tools/fdtinfo.py tests (not a real dump) */
+/dts-v1/;
+/ {
+	model = "Qualcomm Technologies, Inc. Parrot QRD, garnet";
+	compatible = "qcom,parrot-qrd", "qcom,parrot";
+	#address-cells = <2>; #size-cells = <2>;
+	memory { device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x3a000000>, <0x0 0xc0000000 0x0 0x40000000>, <0x8 0x80000000 0x1 0x0>; };
+	reserved-memory { #address-cells = <2>; #size-cells = <2>; ranges;
+		hyp_region@80000000 { no-map; reg = <0x0 0x80000000 0x0 0x600000>; };
+		global_sync_region@a6000000 { reg = <0x0 0xa6000000 0x0 0x1000000>; };
+		cont_splash_region@b8000000 { reg = <0x0 0xb8000000 0x0 0x2b00000>; };
+		cpusys_vm_region@e0600000 { reg = <0x0 0xe0600000 0x0 0x400000>; };
+		big_cma@880000000 { reg = <0x8 0x80000000 0x0 0x20000000>; };
+	};
+	cpus { #address-cells = <2>; #size-cells = <0>;
+		cpu@0 { device_type = "cpu"; compatible = "qcom,kryo"; reg = <0x0 0x0>; capacity-dmips-mhz = <1024>; };
+		cpu@400 { device_type = "cpu"; compatible = "qcom,kryo"; reg = <0x0 0x400>; capacity-dmips-mhz = <1946>; };
+	};
+	timer { compatible = "arm,armv8-timer"; interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>; };
+	soc { #address-cells = <1>; #size-cells = <1>; ranges = <0 0 0 0xffffffff>;
+		interrupt-controller@17200000 { compatible = "arm,gic-v3"; reg = <0x17200000 0x10000>, <0x17260000 0x100000>; };
+		ufshc@1d84000 { compatible = "qcom,ufshc"; reg = <0x1d84000 0x3000>; status = "ok"; };
+		ufshc@1d00000 { compatible = "qcom,ufshc"; reg = <0x1d00000 0x3000>; status = "disabled"; };
+		spi@a90000 { compatible = "qcom,spi-geni"; reg = <0xa90000 0x4000>;
+			touchscreen@0 { compatible = "goodix,gt9916"; reg = <0>; }; };
+		qcom,dsi-display { qcom,mdss_dsi_panel { qcom,mdss-dsi-panel-name = "xiaomi 37 02 0a video mode dsc dsi panel";
+			qcom,mdss-dsi-panel-type = "dsi_video_mode";
+			qcom,mdss-dsi-display-timings { timing@0 { qcom,mdss-dsi-panel-width = <1220>; qcom,mdss-dsi-panel-height = <2712>; }; }; }; };
+		spmi@c400000 { compatible = "qcom,spmi-pmic-arb"; reg = <0xc400000 0x3000>; };
+	};
+};

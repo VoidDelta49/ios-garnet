@@ -41,6 +41,39 @@ QEMU_GICD, QEMU_GICR, QEMU_TIMEBASE = 0x08000000, 0x080a0000, 62500000
 QEMU_VTIMER_INTID = 27
 
 BOOT_MANIFEST_HASH = hashlib.sha384(b'topaz boot manifest').digest()
+BOARD_NAME = 'kunzite'
+
+
+def load_board(path):
+    """--board boards/NAME.json: take every MMIO/RAM/panel constant from a
+    board profile (tools/fdtinfo.py) instead of the kunzite values above.
+    The profile's RAM window is used as is (--highmem is then ignored)."""
+    global PHYS_BASE, MEM_SIZE, HIGH_PHYS_BASE, HIGH_MEM_SIZE, GICD, GICD_SIZE, GICR, GICR_SIZE
+    global FB, FB_SIZE, FB_W, FB_H, FB_STRIDE, UFS, UFS_SIZE, TIMEBASE, VTIMER_INTID, BOARD_NAME
+    import json
+    b = json.load(open(path))
+    n = lambda k: int(b[k], 0) if isinstance(b[k], str) else int(b[k])
+    missing = [k for k in ('phys_base', 'mem_size', 'gicd', 'gicr', 'fb_base', 'fb_w', 'fb_h', 'ufs')
+               if b.get(k) in (None, '')]
+    if missing:
+        raise SystemExit(f'{path}: missing {", ".join(missing)} (run tools/fdtinfo.py)')
+    PHYS_BASE, MEM_SIZE = n('phys_base'), n('mem_size')
+    HIGH_PHYS_BASE, HIGH_MEM_SIZE = PHYS_BASE, MEM_SIZE
+    GICD, GICR = n('gicd'), n('gicr')
+    GICD_SIZE = n('gicd_size') if b.get('gicd_size') else GICD_SIZE
+    GICR_SIZE = n('gicr_size') if b.get('gicr_size') else GICR_SIZE
+    FB, FB_W, FB_H = n('fb_base'), n('fb_w'), n('fb_h')
+    FB_SIZE = n('fb_size') if b.get('fb_size') else FB_W * FB_H * 4
+    FB_STRIDE = FB_W * 4
+    UFS = n('ufs')
+    UFS_SIZE = n('ufs_size') if b.get('ufs_size') else UFS_SIZE
+    TIMEBASE = n('timebase') if b.get('timebase') else TIMEBASE
+    VTIMER_INTID = n('vtimer_intid') if b.get('vtimer_intid') else VTIMER_INTID
+    BOARD_NAME = b['name']
+    if MEM_SIZE < 0x30000000:
+        print(f'warning: {path}: only {MEM_SIZE >> 20} MiB of RAM for XNU', file=sys.stderr)
+    if not b.get('verified'):
+        print(f'warning: {path} is not verified on hardware yet', file=sys.stderr)
 
 # The iOS userland is the iPhone X (iPhone10,3 / D22AP) IPSW. MobileGestalt
 # derives product type, device class, home-button-less UI, artwork etc. from
@@ -98,8 +131,8 @@ def build(seed=None, qemu=False, highmem=False, native=False, wlan=False):
         ('random-seed', seed),
         ('embedded-panic-log-size', u32(PANIC_LOG_SIZE)),
         ('debug-enabled', u32(1)),
-        ('firmware-version', cstr('kunzite-shim')),
-        ('system-firmware-version', cstr('kunzite-shim')),
+        ('firmware-version', cstr(BOARD_NAME + '-shim')),
+        ('system-firmware-version', cstr(BOARD_NAME + '-shim')),
         # iBoot's SHA-384 of the boot manifest; /sbin/mount -P 1 exits unless
         # it exists (bind mounts /private/preboot/<hex>/usr/standalone/firmware,
         # tolerating a missing directory). Fixed stand-in value.
@@ -206,8 +239,8 @@ def build(seed=None, qemu=False, highmem=False, native=False, wlan=False):
             # --native: present the real 1080x2392 panel (needed for direct MDP scanout,
             # which must match the canvas: sweetfb_native=1 with a 1125x2436 canvas makes
             # backboardd ask for a hardware scaler that does not exist)
-            ('canvas-width', u32(1080 if native else 1125)),
-            ('canvas-height', u32(2392 if native else 2436)),
+            ('canvas-width', u32(FB_W if native else 1125)),
+            ('canvas-height', u32(FB_H if native else 2436)),
         ])])
 
     fbcon = node('sweet-fbcon', [
@@ -259,7 +292,7 @@ def build(seed=None, qemu=False, highmem=False, native=False, wlan=False):
     pram = node('pram', [ph(), ('reg', u64(panic_base) + u64(PANIC_LOG_SIZE))])
     return node('device-tree', [
         ph(),
-        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,kunzite') + cstr('xiaomi,sweet') + cstr('qcom,parrot') + cstr('AppleARM')),
+        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,' + BOARD_NAME) + cstr('xiaomi,sweet') + cstr('qcom,parrot') + cstr('AppleARM')),
         ('model', cstr('iPhone10,3')),
         ('target-type', cstr('D22')),
         ('target-sub-type', cstr('D22AP')),
@@ -270,6 +303,8 @@ def build(seed=None, qemu=False, highmem=False, native=False, wlan=False):
 
 
 if __name__ == '__main__':
+    if '--board' in sys.argv:
+        load_board(sys.argv[sys.argv.index('--board') + 1])
     root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv,
                  native='--native' in sys.argv, wlan='--wlan' in sys.argv)
     blob = adt.serialize(root)

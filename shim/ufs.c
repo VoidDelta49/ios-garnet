@@ -13,7 +13,16 @@
 #include "console.h"
 #include "ufs.h"
 
-#define UFS_BASE	0x01d84000UL	/* ufshc@1d84000, kunzite live FDT */
+#include "board.h"
+#define UFS_BASE	BOARD_UFS_BASE	/* ufshc, live FDT */
+
+/* gcc inlines __builtin_strcmp against short literals; clang emits a call. */
+int strcmp(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return (unsigned char)*a - (unsigned char)*b;
+}
 
 #define REG_CAP		0x00
 #define REG_VER		0x08
@@ -188,7 +197,8 @@ static void list_partitions(uint32_t entry_lba, uint32_t nent)
 		if (((last - first + 1) >> 8) < 64)	/* keep the screen to the big ones */
 			continue;
 		con_hex2(name, "lba=", (uint32_t)first, "MiB=", (uint32_t)((last - first + 1) >> 8));
-		if (!__builtin_strcmp(name, "userdata") || !__builtin_strcmp(name, "cust") ||
+		if (!__builtin_strcmp(name, "userdata") || !__builtin_strcmp(name, BOARD_ROOT_PART) ||
+		    !__builtin_strcmp(name, "cust") ||
 		    !__builtin_strcmp(name, "cache"))
 			con_str(" fs", fs_type((uint32_t)first));
 	}
@@ -497,15 +507,15 @@ void ufs_logview(void)
 	uint64_t last = 0;
 	for (int i = 0; i < 128 && !last; i++) {
 		const uint8_t *e = gptbuf + i * 128;
-		static const char want[] = "userdata";
+		static const char want[] = BOARD_ROOT_PART;	/* the log ring is the root's last 4 MiB */
 		int ok = 1;
-		for (int c = 0; c < 9 && ok; c++)	/* includes the terminating 0 */
+		for (int c = 0; c < (int)sizeof(want) && ok; c++)	/* includes the terminating 0 */
 			ok = e[56 + 2 * c] == (uint8_t)want[c] && e[57 + 2 * c] == 0;
 		if (ok)
 			last = le64(e + 40);
 	}
 	if (!last) {
-		con_str("LOG", "no userdata in the GPT");
+		con_str("LOG", "no " BOARD_ROOT_PART " in the GPT");
 		return;
 	}
 	uint32_t area = (uint32_t)(last + 1 - 1025);	/* 1 header + 1024 ring blocks */

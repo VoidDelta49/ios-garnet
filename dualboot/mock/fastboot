@@ -1,0 +1,17 @@
+#!/bin/bash
+: "${FAKE:?}"
+case "$1" in
+devices) [ "$(cat "$FAKE/mode" 2>/dev/null)" = bootloader ] && echo "MOCK fastboot" ;;
+getvar)
+	case "$2" in
+	product) echo "product: garnet" >&2 ;;
+	unlocked) echo "unlocked: yes" >&2 ;;
+	current-slot) echo "current-slot: a" >&2 ;;
+	partition-size:*) p=${2#partition-size:}
+		s=$(python3 "$MOCK_GPT" show "$FAKE/dev/block/sda" | awk -v p="$p" '$2==p{print ($4-$3+1)*4096}')
+		[ -n "$s" ] && printf '%s: 0x%x\n' "$2" "$s" >&2 ;;
+	esac ;;
+-w) echo "MOCK: userdata formatted" >&2; touch "$FAKE/formatted" ;;
+*) echo "mock fastboot: $*" >&2 ;;
+esac
+exit 0

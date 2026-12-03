@@ -1,5 +1,10 @@
 # Working on ios-sweet
 
+> **garnet branch:** this port dual-boots. The iOS root goes into its own GPT partition
+> `iosroot` (64 GiB, carved from the end of userdata by dualboot/garnet-dualboot.sh) and
+> the shim into the inactive slot's boot partition. Android stays. GPT edits only go
+> through that script (backs up, typed confirmation, verifies both copies). Read GARNET.md.
+
 - Read `NOTES.md` before starting; it contains the project goal, hardware facts,
   current blocker, local artifact locations and the next concrete action.
 - The user switches agents frequently. Update the active handoff in `NOTES.md`

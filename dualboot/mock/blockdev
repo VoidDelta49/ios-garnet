@@ -1,0 +1,2 @@
+#!/bin/bash
+case "$1" in --getss) echo 4096 ;; --getsize64) stat -c %s "$2" ;; esac

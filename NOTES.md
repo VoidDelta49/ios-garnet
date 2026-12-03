@@ -1,3 +1,35 @@
+# >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
+
+Branch `garnet` = kunzite-sw c7593f3 + the garnet layer (see GARNET.md). Nothing here has
+run on a garnet yet: no phone was connected while it was written.
+
+**Done (observed):**
+- boards/{kunzite,garnet}.json; shim reads them via tools/mkboardh.py -> shim/board.h
+  (BOARD=garnet shim/build.sh); mkadt.py --board. boards/garnet.json is PROVISIONAL
+  (kunzite MMIO + 1220x2712 panel + sub-4G RAM window), verified=false.
+- shim builds with clang/lld here (garnet, diagnostics-only image, no payload): needed
+  -fno-jump-tables (clang made a string-pointer table = ABS64 relocs) and a local strcmp.
+- shim maps every 32 MB block the framebuffer covers (garnet FB is 12.6 MiB).
+- log viewer (shim) + tools/sweet-log-pull.sh read the ring from BOARD_ROOT_PART / iosroot.
+- dualboot/: gpt.py (carve/remove iosroot), slotswitch.c (one-shot A/B switch via
+  GPT attribute bits), reboot-ios.sh + Magisk/KernelSU module, garnet-dualboot.sh (PC
+  driver). Offline tests pass: dualboot/test.sh (16), dualboot/test-script.sh (12),
+  tools/test-fdtinfo.sh.
+
+**Not verified (guesses until a boot says otherwise):**
+- Xiaomi garnet ABL follows Qualcomm's retry-count fallback (abl_model.py is a model).
+- garnet MMIO = kunzite MMIO (GIC 0x17200000, UFS 0x1d84000, splash 0xb8000000).
+- userdata (so iosroot) is on LUN 0 (sda); vtimer INTID 27; video-mode panel.
+- `fastboot flash iosroot` / `fastboot -w` behave on garnet's ABL.
+
+**Next concrete action:** with the phone: `garnet-dualboot.sh check`, `backup`, `dump`;
+replace boards/garnet.json from the live FDT; boot the diagnostics shim once with
+`fastboot boot shim/out/shim-boot.img` (no payload) and read the screen.
+Kernel TODOs: panel size constants in patches 0010/0046/0061/0114/0142; touch (0967) and
+keys (0966) against garnet's nodes.
+
+---
+
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
 ## >>> CONTINUATION PLAN - READ FIRST (rewritten after every step; last step: kunzite-sw cut + sw-plan, 2026-10-25) <<<

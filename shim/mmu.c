@@ -90,7 +90,10 @@ int mmu_enable(struct mmu_info *info)
 	zero_table(l2);
 	for (uint64_t i = 0; i < (16UL << 30) >> BLK_SHIFT; i++)
 		l2[i] = (i << BLK_SHIFT) | DEV_FLAGS | D_BLOCK;
-	l2[FB_PHYS >> BLK_SHIFT] = (FB_PHYS & ~(BLK_SIZE - 1)) | NC_FLAGS | D_BLOCK;
+	/* every 32MB block the panel's pixels touch (garnet 1220x2712x4 = 12.6 MiB) */
+	for (uint64_t pa = FB_PHYS & ~(BLK_SIZE - 1);
+	     pa < FB_PHYS + (uint64_t)BOARD_FB_W * BOARD_FB_H * 4; pa += BLK_SIZE)
+		l2[pa >> BLK_SHIFT] = pa | NC_FLAGS | D_BLOCK;
 
 	/* L3 for each block that holds part of the image */
 	for (uint64_t blk = img_lo >> BLK_SHIFT; blk <= (img_hi - 1) >> BLK_SHIFT; blk++) {

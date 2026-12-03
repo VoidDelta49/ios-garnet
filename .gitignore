@@ -11,3 +11,6 @@ __pycache__/
 agent/out/
 userland/gpu/out/
 userland/build-mesa/
+shim/board.h
+# garnet: live device dumps and GPT backups (serials, partition layout)
+dualboot/out/
