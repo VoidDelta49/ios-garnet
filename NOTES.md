@@ -70,7 +70,19 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
-**Kernel boot g1 (2026-12-03 21:35:14, fastboot boot, RAM only; RESULT PENDING the user's report):**
+**Kernel boot g1 (2026-12-03 21:35:14): XNU RUNS ON GARNET (photo from the user, observed).**
+Panic screen, exactly the expected end: `SWEET UFS: device power mode Active (SSU to W-LUN 0xD0): ok`,
+`SWEET UFS: no GPT partition named "iosroot"`, then `panic: IOFindBSDRoot: SWEET UFS root ufsroot0
+unavailable: 2 @IOKitBSDInit.cpp:778`. Before it: all 8 cores alive (CORE 1-7 PC listed, CORE 0
+panicked), zone map, ifnet/lo0 attach, stackshot OK. Device D22 / iPhone10,3, ECID 4B554E5A49544501,
+iBoot version garnet-shim, Darwin 22.6.0 xnu-8796.141.3, kernel UUID 658E7C7C-9ADF-3168-AF6C-1463F90D638C,
+mach_absolute_time 0x33e66e99 (~45 s), kernel text base 0xfffffe0007004000. So: shim payload hand-off,
+16K MMU, 6 GiB high RAM window, GIC/timer, SMP via PSCI, framebuffer console and the UFS driver
+(read only) all work on garnet with the unmodified kunzite kernel. Nothing written.
+Observation (unchecked): the console text looks narrower than the panel in the photo, maybe
+kunzite's 1080 width; check on the next boot. Next real step needs a root: carve iosroot (wipes Android)
++ flash an iOS root image.
+Recipe (was: result pending):
 kernel = upstream CI artifact xnu-boot-60 (mkukarin01 run 40140073258, sha256 2171df42..., patches
 up to 1001, no 1002) in xnu/out-60; ADT `mkadt.py --board boards/garnet.json` -> shim/out/garnet.adt;
 image shim/out/shim-boot-g1.img (sha256 7f14b580...). cmdline: `debug=0xc serial=3 cpus=8 keepsyms=1
