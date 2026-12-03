@@ -11,7 +11,7 @@ BOARD=${BOARD:-garnet}
 mkdir -p out
 python3 ../tools/mkboardh.py ../boards/$BOARD.json board.h
 CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra"
-# HOLD=1: diagnostics shim keeps its screen until Power+VolDown (no 3-minute reset)
+# HOLD=1: diagnostics shim keeps its screen until a short key press, then a clean PSCI reset
 [ "${HOLD:-0}" = 1 ] && CFLAGS="$CFLAGS -DSHIM_HOLD"
 if command -v aarch64-linux-gnu-gcc >/dev/null; then
 	CC=aarch64-linux-gnu-gcc; OBJCOPY=aarch64-linux-gnu-objcopy

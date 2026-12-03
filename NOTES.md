@@ -57,6 +57,17 @@ run on a garnet yet: no phone was connected while it was written.
 - PSCI system reset after 3 min returned to Android on slot B. HOLD=1 build added.
 => Milestones 1 (own code runs), 2 (picture) and the storage half of 5 work on garnet.
 
+**HOLD exit -> Xiaomi crashdump mode (2026-12-03, observed):** leaving the HOLD=1 shim (parked
+in wfe) with the button combo/long press brought the phone up in Xiaomi's **crashdump mode**.
+A long Power press (~15-20 s) brought it back to Android; nothing was written (RAM boot).
+Cause not proven: a PMIC hard reset (S2) or an unpetted watchdog is read by the firmware as a crash.
+The PSCI SYSTEM_RESET of the 3-minute build never did this. **Fix (shim.c hold_until_key, NOT run
+on the phone yet):** HOLD now polls the keys read-only over SPMI (sweet_keys.c's arbiter v7 path:
+PMK8350 PON RT 0x1310 bits 7/6, PM6450 GPIO1 RT 0x8810 bit0; garnet FDT has the same arbiter regs)
+and a short press of any key does the PSCI reset; auto reset after 30 min, or 3 min if the keys
+can't be read (screen says so). Screen lines `KEYS arb=/apids=` and `pon=/vol+=` show what it read.
+Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press.**
+
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
 **Kernel patch 1002 (2026-12-03, written, NOT built or booted):** `xnu/patches/1002-garnet-adt-canvas-geometry.patch`.
