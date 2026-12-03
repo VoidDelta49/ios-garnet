@@ -70,6 +70,16 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
+**Kernel boot g1 (2026-12-03 21:35:14, fastboot boot, RAM only; RESULT PENDING the user's report):**
+kernel = upstream CI artifact xnu-boot-60 (mkukarin01 run 40140073258, sha256 2171df42..., patches
+up to 1001, no 1002) in xnu/out-60; ADT `mkadt.py --board boards/garnet.json` -> shim/out/garnet.adt;
+image shim/out/shim-boot-g1.img (sha256 7f14b580...). cmdline: `debug=0xc serial=3 cpus=8 keepsyms=1
+-noprogress rd=ufsroot0 ufsroot=iosroot sweettouch=0 sweetfb_hz=30 sweetfb_stayon=1 wdt=-1
+wdt_test=no_user_checkin`. SAFETY: no ufsrw -> the UFS driver can't write (log ring off too);
+ufsroot=iosroot doesn't exist yet -> expected end = no root device (never userdata = Android).
+sweettouch=0: kunzite's Goodix driver drives GPIOs/rails that are wired differently on garnet.
+Console left on (no sweetfb_noconsole). Phone was on slot b (Android) before the boot.
+
 **Kernel patch 1002 (2026-12-03, written, NOT built or booted):** `xnu/patches/1002-garnet-adt-canvas-geometry.patch`.
 - Problem found: the panel (1220x2712) is bigger than the iPhone X canvas, so AppleCLCD fell back to
   presenting the bare panel while mkadt.py still wrote 1125x2436 into /arm-io/disp0, which
