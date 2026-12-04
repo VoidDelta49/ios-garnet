@@ -1,0 +1,207 @@
+garnet: vote the QUP1 DMA bus (RPMh BCM SN3) before the GPI touches memory. Boot g9 (1008) with the
+live log: stream 0x416 joined the UFS route (SMR6 -> S2CR 0x2 -> CB2, OK), the RX doorbell
+survived, then the SoC reset at "step: TX doorbell" = the first real GPI DMA. Clocks match the
+parrot GCC driver (wrap1 core2x/core/m-ahb/s-ahb/s3 = vote bits 18/19/20/21/25, M_AHB CBCR on).
+Android FDT spi@a8c000 interconnects: qup-core clk_virt 39 -> 577, qup-config gem_noc 2 -> cnoc2
+545, qup-memory aggre2_noc MASTER_QUP_1 (10) -> mc_virt SLAVE_EBI1 (512). In Xiaomi's parrot
+interconnect driver (garnet-t-oss drivers/interconnect/qcom/parrot.c) that path crosses
+qnm_aggre2_noc = BCM SN3, which is not keepalive (SN0, SH0, MC0, QUP1 are). UFS and USB (the DMA
+masters that work under iOS) are on aggre1 (SN2); aggre2 carries QUP1, SDCC2, IPA, crypto, QDSS,
+none running under iOS [guess, strong: SN3 has no vote and the link is gated, so the first QUP1
+DMA hangs the NoC].
+- rh_lookup_kind(): cmd-db lookup for VRM (slave 4) or BCM (slave 5) entries.
+- rh_send_cmds(): the TCS sender for n commands (was 3 fixed VRM commands); rh_send() wraps it.
+- kt_bus_vote(): ACTIVE vote SN3 = BCM_TCS_CMD(commit, valid, x=1, y=1) (bcm-voter's keepalive
+  minimum), before EV ALLOCATE, logged step; no vote -> stop before any GPI DMA.
+  sweettouchbus=0 skips it.
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index e468bfa..28023ba 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -329,8 +329,10 @@ rh_setup(void)
+ 	return 0;
+ }
+ 
++#define RH_BCM           5u              /* garnet-1009: cmd-db slave id for bus clock managers */
++
+ static int
+-rh_lookup(const char *res, uint32_t *address)
++rh_lookup_kind(const char *res, unsigned kind, uint32_t *address)
+ {
+ 	uint32_t key[2] = {0, 0};
+ 	for (unsigned i = 0; i < 8 && res[i]; ++i) {
+@@ -357,9 +359,9 @@ rh_lookup(const char *res, uint32_t *address)
+ 				continue;
+ 			}
+ 			uint32_t addr = kt_rd(kt.db, e + 16);
+-			if (slave != RH_VRM || (addr >> 16) != RH_VRM || (addr & 15u) ||
++			if (slave != kind || (addr >> 16) != kind || (addr & (kind == RH_VRM ? 15u : 3u)) ||
+ 			    !rh_range(aux + rh_db16(e + 22), rh_db16(e + 20))) {
+-				printf("SWEET TOUCH RPMH: invalid VRM entry for %s\n", res);
++				printf("SWEET TOUCH RPMH: invalid entry for %s (slave %u addr %#x)\n", res, slave, addr);
+ 				return EINVAL;
+ 			}
+ 			*address = addr;
+@@ -374,6 +376,12 @@ rh_lookup(const char *res, uint32_t *address)
+ 	return 0;
+ }
+ 
++static int
++rh_lookup(const char *res, uint32_t *address)
++{
++	return rh_lookup_kind(res, RH_VRM, address);
++}
++
+ static bool
+ rh_free(unsigned t)
+ {
+@@ -387,10 +395,18 @@ rh_free(unsigned t)
+ 	    !(rh_tcs(RH_IRQ_STATUS) & (1u << t));
+ }
+ 
++/*
++ * One ACTIVE-set request of n commands (n <= ncpt), each waited for. match_mask: how much of
++ * an inherited command's address counts as "the same resource" (VRM: ~15, BCM: exact).
++ */
+ static int
+-rh_send(uint32_t address, unsigned mv)
++rh_send_cmds(const uint32_t *addr, const uint32_t *val, unsigned n, uint32_t match_mask, const char *what)
+ {
+ 	int chosen = -1;
++	if (n == 0 || n > kt.ncpt || n > 16u) {
++		return EINVAL;
++	}
++	uint32_t all = (1u << n) - 1u;
+ 	for (unsigned t = 0; t < RH_ACTIVE_N; ++t) {
+ 		uint32_t b = t * RH_TCS_STRIDE;
+ 		uint32_t enabled = rh_tcs(b + kt.r_enable);
+@@ -400,10 +416,12 @@ rh_send(uint32_t address, unsigned mv)
+ 			return EIO;
+ 		}
+ 		for (unsigned c = 0; c < kt.ncpt; ++c) {
+-			if ((enabled & (1u << c)) &&
+-			    (rh_tcs(b + kt.r_addr + c * kt.r_cmd) & ~15u) == address) {
+-				printf("SWEET TOUCH RPMH: conflicting inherited L7E request in TCS%u\n", t);
+-				return EBUSY;
++			for (unsigned k = 0; k < n; ++k) {
++				if ((enabled & (1u << c)) &&
++				    (rh_tcs(b + kt.r_addr + c * kt.r_cmd) & match_mask) == (addr[k] & match_mask)) {
++					printf("SWEET TOUCH RPMH: conflicting inherited %s request in TCS%u\n", what, t);
++					return EBUSY;
++				}
+ 			}
+ 		}
+ 		if (chosen < 0 && rh_free(t)) {
+@@ -434,30 +452,28 @@ rh_send(uint32_t address, unsigned mv)
+ 	}
+ 	/* From here an uncertain write/timeout quarantines our slot for this boot. */
+ 	kt.rh_poisoned = true;
+-	/* VRM voltage (mV), mode (PMIC5 LDO HPM = 7, FDT init-mode HPM), enable last. */
+-	const uint32_t offsets[3] = {0, 8, 4};
+-	const uint32_t values[3] = {mv, 7, 1};
+-	printf("SWEET TOUCH RPMH: TCS%u ACTIVE %u mV mode=7 enable=1 irq-enable=%#x\n", t, mv, irq_en);
+-	for (unsigned c = 0; c < 3; ++c) {
++	printf("SWEET TOUCH RPMH: TCS%u ACTIVE %s: %u cmd(s), first %#x=%#x, irq-enable=%#x\n", t, what, n,
++	    addr[0], val[0], irq_en);
++	for (unsigned c = 0; c < n; ++c) {
+ 		uint32_t cmd = b + c * kt.r_cmd;
+ 		if (!rh_sync(cmd + kt.r_msgid, RH_WRITE_ACK) ||
+-		    !rh_sync(cmd + kt.r_addr, address + offsets[c]) ||
+-		    !rh_sync(cmd + kt.r_data, values[c])) {
++		    !rh_sync(cmd + kt.r_addr, addr[c]) ||
++		    !rh_sync(cmd + kt.r_data, val[c])) {
+ 			return EIO;
+ 		}
+ 	}
+-	if (!rh_sync(b + kt.r_wait, 7) || !rh_sync(b + kt.r_enable, 7) ||
++	if (!rh_sync(b + kt.r_wait, all) || !rh_sync(b + kt.r_enable, all) ||
+ 	    !rh_sync(b + kt.r_control, 0) || !rh_sync(b + kt.r_control, RH_AMC_EN)) {
+ 		return EIO;
+ 	}
+ 	kt_wr(kt.rsc, KT_TCS_OFF + b + kt.r_control, RH_AMC_EN | RH_TRIGGER);
+-	uint32_t irq = 0, idle = 0, status[3] = {0, 0, 0};
++	uint32_t irq = 0, idle = 0, status[16] = {0};
+ 	bool done = false, progress = false;
+ 	for (unsigned us = 0; us < RH_TIMEOUT_US; ++us) {
+ 		irq = rh_tcs(RH_IRQ_STATUS);
+ 		idle = rh_tcs(b + kt.r_status);
+ 		bool complete = true;
+-		for (unsigned c = 0; c < 3; ++c) {
++		for (unsigned c = 0; c < n; ++c) {
+ 			status[c] = rh_tcs(b + kt.r_cmdst + c * kt.r_cmd);
+ 			complete &= status[c] != 0xffffffffu &&
+ 			    (status[c] & (RH_ISSUED | RH_COMPLETE)) == (RH_ISSUED | RH_COMPLETE);
+@@ -472,7 +488,7 @@ rh_send(uint32_t address, unsigned mv)
+ 		delay(1);
+ 	}
+ 	printf("SWEET TOUCH RPMH: TCS%u done=%d irq=%#x idle=%#x control=%#x cmd-status=%#x/%#x/%#x\n",
+-	    t, done, irq, idle, rh_tcs(b + kt.r_control), status[0], status[1], status[2]);
++	    t, done, irq, idle, rh_tcs(b + kt.r_control), status[0], n > 1 ? status[1] : 0, n > 2 ? status[2] : 0);
+ 	if (!done) {
+ 		printf("SWEET TOUCH RPMH: timeout; TCS quarantined, IRQ remains masked; no reset/retry\n");
+ 		return ETIMEDOUT;
+@@ -491,6 +507,50 @@ rh_send(uint32_t address, unsigned mv)
+ 	return 0;
+ }
+ 
++/* VRM voltage (mV), mode (PMIC5 LDO HPM = 7, FDT init-mode HPM), enable last. */
++static int
++rh_send(uint32_t address, unsigned mv)
++{
++	const uint32_t a[3] = {address, address + 8u, address + 4u};
++	const uint32_t v[3] = {mv, 7u, 1u};
++	return rh_send_cmds(a, v, 3, ~15u, kt.fts ? "L9E" : "L7E");
++}
++
++/*
++ * garnet-1009: the QUP1 DMA path to DDR (Android FDT spi@a8c000 "qup-memory": aggre2_noc
++ * MASTER_QUP_1 -> mc_virt SLAVE_EBI1) crosses qnm_aggre2_noc, BCM "SN3", which is NOT
++ * keepalive in the parrot interconnect driver (SN0/SH0/MC0 are). UFS and USB, the DMA users
++ * that work under iOS, sit on aggre1 (SN2); nothing on aggre2 (QUP1, SDCC2, IPA, crypto, QDSS)
++ * runs under iOS, so nobody votes SN3 and the link can be gated: g7-g9 all reset at the first
++ * GPI DMA. Vote it on (x=1, y=1 = bcm-voter's keepalive minimum; commit + valid), ACTIVE set,
++ * HLOS DRV. sweettouchbus=0 skips the vote.
++ */
++#define BCM_TCS_CMD(x, y) ((1u << 30) | (1u << 29) | (((x) & 0x3fffu) << 14) | ((y) & 0x3fffu))
++
++static int
++kt_bus_vote(void)
++{
++	int bus = 1;
++	(void)PE_parse_boot_argn("sweettouchbus", &bus, sizeof(bus));
++	if (!bus) {
++		printf("SWEET TOUCH: sweettouchbus=0: no SN3 vote\n");
++		return 0;
++	}
++	if (kt.rh_poisoned) {
++		return EIO;
++	}
++	uint32_t a = 0, v = BCM_TCS_CMD(1u, 1u);
++	int e = rh_setup();
++	if (!e) {
++		e = rh_lookup_kind("SN3", RH_BCM, &a);
++	}
++	if (!e) {
++		e = rh_send_cmds(&a, &v, 1, 0xffffffffu, "SN3");
++	}
++	printf("SWEET TOUCH: bus vote SN3 (aggre2 -> system NoC, the QUP1 DMA path) addr=%#x data=%#x error=%d\n", a, v, e);
++	return e;
++}
++
+ /* Read-only view of LDO7 on PM6150L: STATUS1 bit 7 = VREG_READY, EN_CTL bit 7. */
+ /*
+  * garnet-1003: AVDD is PM6150L L9E 3.224 V ("ldoe9", live FDT; its only other
+@@ -991,6 +1051,11 @@ gpi_init(void)
+ 		return false;
+ 	}
+ 
++	kt_step("RPMh bus vote SN3 (QUP1 DMA path to DDR)");
++	if (kt_bus_vote()) {
++		printf("SWEET TOUCH: gpi: no SN3 vote; stopping before any GPI DMA (it would hang the bus)\n");
++		return false;
++	}
+ 	kt_step("first GPI write (EV ALLOCATE)");
+ 	gw(G_EV_CMD(n), 0u << 24);                     /* EV ALLOCATE */
+ 	if (!gpi_wait_state(G_EV_CNTXT(n), 1, G_SRC_EV_CLR(n))) {
