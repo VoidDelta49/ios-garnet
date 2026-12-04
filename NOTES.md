@@ -9,6 +9,15 @@
   mounts with compress_mode=user,compress_cache. Fix tried: OrangeFox Format Data (on-device
   mkfs with the fstab's features). TODO garnet-dualboot.sh carve: replace `fastboot -w` with
   erasing userdata/metadata and letting recovery or fs_mgr format on the device.
+- **ROOT CAUSE of the Android loop (observed):** OrangeFox Format Data (f2fs now has casefold, still
+  no compression) changed nothing: same 17 zygote64 aborts. system_b's
+  /system/apex/com.android.adbd.capex (3858432 B) is CORRUPT: Bad CRC-32 in 'original_apex'; the
+  other 27 capexes pass. crDroid apex versions are all 370399999, so the old /data kept its
+  decompressed adbd from when the file was good and never re-read it; a fresh /data has to
+  decompress it -> fails -> no libadbconnection_client.so -> zygote aborts. Nothing today wrote
+  to super (GPT sectors, userdata/metadata format, iosroot flash only); when the corruption
+  happened is unknown. ROM: crDroid 17.0 v13.1-20261118 garnet (ro.build.date 2026-11-18),
+  slot b. Fix: reinstall that ROM zip from OrangeFox (lands in slot a and switches to a).
 - iOS root built: IPSW iPhone10,3 16.7.16 20H392 (6171035648 B, updates.cdn-apple.com) ->
   `tools/garnet-build-root.sh` -> research/ios16-root.img (65520M HFS+J, sha 47901b72...)
   + research/ios16-root.simg (12145287496 B, sha 6c547e8e...). The copy took ~4 min. mkiosroot's
