@@ -1,5 +1,19 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**g11 crashdump read (2026-12-04 20:33, tools/sahara-crashdump.py, udev rule
+/etc/udev/rules.d/51-qcom-crashdump.rules added by the user = uaccess for 05c6:900e, no sudo now).**
+Region table: OCIMEM, AOP code/data/MSGRAM0-15, SHRM, DCC SRAM/CFG, CD_STRCT/BTDDR/BTIMM/SHIMM (at
+0x80000000), CPUCPFW, RST_STAT 0xa6cb5e80, sbl_pmic_dump (0x1000000000, its read STALLS - skipped),
+DDR_DATA, PIMEM, FSM_STS/CTRL, DBG_EN, DDRCS0-2 (RAM, never read), PMIC_PON 0xa6cb5e90, PMON_HIS,
+IPA, SMEM, load.cmm. Values: RST_STAT=0x00000003, PMIC_PON=85 10 40 10 80 00 40 80, FSM_STS=0x00021101
+(not decoded yet). Saved in backup/crashdump-g11/. Boot IMEM strings: Gunyah
+"gunyah-4afbb990d perf (Dec 4 2023)", TZ.XF.5.18 (WAIPIO base), virtual SMMU "vsmmu-v2" (num-smrs /
+num-cbs config = the FDT overrides 120/78), hypervisor watchdog. Runtime logs are in DRAM: not read.
+Tool lessons: the device sends HELLO once; a second session needs a USB port reset (fallback in the
+tool); a read of N*512 bytes ends with a ZLP that must be drained; several resets in a row wedged
+the crashdump USB (host: "device not accepting address, error -71") - Power+VolDown fixes it.
+**Patch 1011**: staged GPI self-test (LOCK / UNLOCK / CONFIG0-only TREs with IEOB) before the probe.
+
 **BOOT g11 (2026-12-04 20:25:07, 1010 + IOVDD, RAM only, automated): CRASHDUMP at the TX doorbell again
 (observed, live log backup/ios-boot-g11-20261204.log).** GPII 0 was free, allocated and started cleanly
 (ch0=0x1020000a ch1=0x10200102 ev=0x10110002), SMMU route + SN3 vote + IOVDD as before, RX doorbell

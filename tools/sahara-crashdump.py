@@ -2,7 +2,10 @@
 # Qualcomm crashdump (USB 05c6:900e, Sahara "memory debug" mode) helper, standard library only.
 #   sudo python3 -I tools/sahara-crashdump.py list            # print the device's debug region table
 #   sudo python3 -I tools/sahara-crashdump.py dump OUTDIR     # save the SMALL regions (never DDR), then reset
+#   sudo python3 -I tools/sahara-crashdump.py quick           # print the reset-status registers, then reset
 #   sudo python3 -I tools/sahara-crashdump.py reset           # just reboot the phone out of crashdump
+# (sudo is not needed with a udev uaccess rule for 05c6:900e.) Use ONE session per crash: repeated
+# USB port resets can wedge the crashdump USB stack until a Power+VolDown restart.
 # Reads only what the phone offers in crashdump and then asks it to reset (normal boot -> Android).
 # Regions whose name starts with DDR (RAM contents, personal data) are never read.
 # Protocol: Sahara v2 (HELLO/HELLO_RESP, MEMORY_DEBUG[_64], MEMORY_READ[_64], RESET), as documented
@@ -88,8 +91,40 @@ class Dev:
         os.close(self.fd)
 
 
-def hello(d):
-    pkt = d.read(0x30)
+USBDEVFS_RESET = (ord('U') << 8) | 20
+
+
+def open_with_hello():
+    """Open the device and read its HELLO. If an earlier session left the target mid-protocol
+    (no HELLO), a USB port reset makes the crashdump code re-enumerate and say HELLO again."""
+    d = Dev()
+    try:
+        for _ in range(4):
+            pkt = d.read(0x30, timeout=3000)
+            if len(pkt) >= 24 and struct.unpack_from("<I", pkt)[0] == 1:
+                return d, pkt
+            print("skipping %d-byte packet %s" % (len(pkt), pkt[:16].hex()))
+    except TimeoutError:
+        pass
+    print("no HELLO: USB port reset")
+    try:
+        fcntl.ioctl(d.fd, USBDEVFS_RESET, 0)
+    except OSError:
+        pass                    # ENODEV: it already re-enumerated
+    try:
+        os.close(d.fd)
+    except OSError:
+        pass
+    for _ in range(20):
+        time.sleep(0.5)
+        if find_device()[0]:
+            break
+    time.sleep(1)
+    d = Dev()
+    return d, d.read(0x30, timeout=8000)
+
+
+def hello(d, pkt):
     cmd, ln, ver, vmin, maxlen, mode = struct.unpack_from("<6I", pkt)
     if cmd != 1:
         sys.exit("expected Sahara HELLO, got cmd %#x (%d bytes)" % (cmd, len(pkt)))
@@ -121,6 +156,13 @@ def mem_read(d, addr, length, is64):
             if len(part) == 0 and len(got) == 0x10 and struct.unpack_from("<I", got)[0] == 0x03:
                 sys.exit("device refused MEMORY_READ at %#x (+%#x): %s" % (a, n, got.hex()))
             part += got
+        if n % 512 == 0:
+            # A transfer that ends on a packet boundary is closed by a zero-length packet; the
+            # target will not take the next command until the host has read it.
+            try:
+                d.read(512, timeout=200)
+            except TimeoutError:
+                pass
         out += part
     return bytes(out)
 
@@ -146,22 +188,29 @@ def reset(d):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("list", "dump", "reset"):
-        sys.exit(__doc__ or "usage: sahara-crashdump.py list|dump OUTDIR|reset")
-    d = Dev()
+    if len(sys.argv) < 2 or sys.argv[1] not in ("list", "dump", "quick", "reset"):
+        sys.exit("usage: sahara-crashdump.py list|dump OUTDIR|quick|reset")
+    d, pkt = open_with_hello()
     try:
-        addr, length, is64 = hello(d)
+        addr, length, is64 = hello(d, pkt)
         if sys.argv[1] == "reset":
             reset(d)
             return
         rows = table(d, addr, length, is64)
+        if sys.argv[1] == "quick":
+            for base, ln, desc, name in rows:
+                if name in ("RST_STAT.BIN", "PMIC_PON.BIN", "FSM_STS.BIN", "FSM_CTRL.BIN", "DBG_EN.BIN"):
+                    print("%-14s %s" % (name, mem_read(d, base, ln, is64).hex()))
+            reset(d)
+            return
         for base, ln, desc, name in rows:
             print("%#014x %#10x  %-20s %s" % (base, ln, name, desc))
         if sys.argv[1] == "dump":
             out = sys.argv[2]
             os.makedirs(out, exist_ok=True)
             for base, ln, desc, name in rows:
-                if name.upper().startswith("DDR") or desc.upper().startswith("DDR") or ln > MAX_SMALL or ln == 0:
+                if (name.upper().startswith("DDR") or desc.upper().startswith("DDR") or ln > MAX_SMALL or ln == 0
+                        or name.startswith("sbl_pmic")):    # PMIC pseudo-region: its read stalls
                     continue
                 safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in (name or desc or hex(base)))
                 data = mem_read(d, base, ln, is64)
