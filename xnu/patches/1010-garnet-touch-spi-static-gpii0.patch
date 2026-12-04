@@ -1,0 +1,77 @@
+garnet: drive the touch SPI through its static GPII 0, as Android does. Boot g10 (1009): the SN3 bus
+vote completed (TCS0 done, cmd-status 0x10101), SMMU route OK, RX doorbell survived, and the SoC
+still reset at "step: TX doorbell". crDroid's garnet device tree (crdroidandroid/
+android_kernel_xiaomi_garnet-devicetrees, 17.0: qcom/parrot-qupv3.dtsi, garnet-sm7435.dtsi,
+parrot-vm.dtsi) and Xiaomi's gpi.c show why: the touch SPI qupv3_se9_spi@a8c000 (= QUP1 SE3, the
+"n16-touch" FT3683G/GT9916S node) has dmas = <&gpi_dma1 0 3 1 64 2>, and gpi_of_dma_xlate() reads
+option bits 4:1 (STATIC_GPII_BMSK 0x1e) as static GPII number + 1 -> GPII 0, the one GPII in
+qcom,static-gpii-mask <0x1>. Every other SE on gpi_dma1 passes 0 (the dynamic pool 0x3e). The
+trusted VM drives the same SE through its own GPII 6 (gpii-mask 0x40, stream 0x418). 1004-1009
+used pool GPII 1 [guess, strong: SE3 only answers its owners' GPIIs; GPII 1's first GO is the
+fatal access]. No qcom,shared_se / la-vm on garnet's node, so no LOCK/UNLOCK TREs.
+- gpi_init: use GPII 0 (sweettouchgpii=N overrides), log it; stop if it is not free.
+- GO TRE dword2 = rx_len (words = bytes at 8 bits), as Xiaomi's spi-msm-geni setup_gsi_xfer()
+  does for full duplex (upstream leaves 0).
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index 28023ba..8830933 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -678,7 +678,16 @@ kt_clocks(void)
+ #define GPI1_PA          0x00a00000u
+ #define GPI1_SIZE        0x00060000u
+ #define GPI_EE_OFF       0x10000u        /* qcom,gpi-ee-offset: ee base = regs - 0x10000 */
+-#define GPI_GPII_MASK    0x3eu
++#define GPI_GPII_MASK    0x3eu           /* qcom,gpii-mask: the apps' dynamic pool (other SEs) */
++/*
++ * garnet-1010: the touch SPI (SE9 = QUP1 SE3) is NOT served from the pool. Its client entry is
++ * dmas = <&gpi_dma1 0 3 1 64 2>: option bits 4:1 = static GPII number + 1 (Xiaomi gpi.c
++ * gpi_of_dma_xlate(): STATIC_GPII_BMSK 0x1e) -> GPII 0, the only one in qcom,static-gpii-mask
++ * <0x1>. Every other SE on gpi_dma1 passes 0 (dynamic). The trusted VM (parrot-vm.dtsi) drives
++ * the same SE through its own GPII 6 (stream 0x418): each owner has a fixed GPII for SE3.
++ * g7-g10 used pool GPII 1 and the SoC reset the moment GPII 1 issued SE3's first GO.
++ */
++#define GPI_STATIC_GPII  0u
+ #define GPI_MAX_GPII     12u
+ #define GPI_SEID         3u
+ #define GPI_PROTO_SPI    1u
+@@ -974,22 +983,24 @@ gpi_init(void)
+ 		return false;
+ 	}
+ 	kt_step("first GPI register read (gpii contexts)");
+-	int pick = -1;
++	int pick = -1, want = (int)GPI_STATIC_GPII;
++	(void)PE_parse_boot_argn("sweettouchgpii", &want, sizeof(want));
+ 	for (unsigned n = 0; n < GPI_MAX_GPII; ++n) {
+-		if (!(GPI_GPII_MASK & (1u << n))) {
++		if (!((GPI_GPII_MASK | (1u << GPI_STATIC_GPII)) & (1u << n))) {
+ 			continue;
+ 		}
+ 		uint32_t c0 = gr(G_CH_CNTXT(n, 0)), c1 = gr(G_CH_CNTXT(n, 1)), ev = gr(G_EV_CNTXT(n));
+ 		printf("SWEET TOUCH: gpii %u as found: ch0=%#x ch1=%#x ev=%#x scratch0 %#x/%#x\n", n, c0, c1, ev,
+ 		    gr(G_CH_SCR(n, 0, 0)), gr(G_CH_SCR(n, 1, 0)));
+-		if (pick < 0 && CX_STATE(c0) == 0 && CX_STATE(c1) == 0 && CX_STATE(ev) == 0) {
++		if ((int)n == want && CX_STATE(c0) == 0 && CX_STATE(c1) == 0 && CX_STATE(ev) == 0) {
+ 			pick = (int)n;
+ 		}
+ 	}
+ 	if (pick < 0) {
+-		printf("SWEET TOUCH: gpi: no free GPII in %#x; stopping\n", GPI_GPII_MASK);
++		printf("SWEET TOUCH: gpi: GPII %d (SE3's static GPII; sweettouchgpii) is not free; stopping\n", want);
+ 		return false;
+ 	}
++	printf("SWEET TOUCH: gpi: using GPII %d (Android: static GPII 0 for SE3)\n", pick);
+ 	unsigned n = kg.n = (unsigned)pick;
+ 	if (kg.smmu) {
+ 		/*
+@@ -1189,7 +1200,8 @@ gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ 	/* TX: CONFIG0 (8-bit words, packing, mode 0, clock), GO full duplex on CS0, DMA */
+ 	gpi_tre(GD_TXR, &kg.txw, (8u - 4u) | (1u << 24) | (1u << 25), 0,
+ 	    (kt.div & 0xfffu) | (((uint32_t)kt.clk_idx & 0xfu) << 16), TRE_TYPE(TRE_CONFIG0) | TRE_CHAIN);
+-	gpi_tre(GD_TXR, &kg.txw, 3u /* SPI_DUPLEX */, 0, 0, TRE_TYPE(TRE_GO) | TRE_CHAIN | TRE_LINK);
++	/* GO: full duplex on CS0; rx_len = words (Xiaomi spi-msm-geni setup_gsi_xfer sets it for duplex too) */
++	gpi_tre(GD_TXR, &kg.txw, 3u /* SPI_DUPLEX */, 0, len, TRE_TYPE(TRE_GO) | TRE_CHAIN | TRE_LINK);
+ 	gpi_tre(GD_TXR, &kg.txw, lo + GD_TXB, hi, len, TRE_TYPE(TRE_DMA) | TRE_IEOT);
+ 	gw(G_CH_DB(n, 0), lo + GD_TXR + kg.txw);
+ 	unsigned done = 0;
