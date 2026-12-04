@@ -1,5 +1,31 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**WIPE DAY 2026-12-04 (observed, newest first):**
+- iOS root built: IPSW iPhone10,3 16.7.16 20H392 (6171035648 B, updates.cdn-apple.com) ->
+  `tools/garnet-build-root.sh` -> research/ios16-root.img (65520M HFS+J, sha 47901b72...)
+  + research/ios16-root.simg (12145287496 B, sha 6c547e8e...). The copy took ~4 min. mkiosroot's
+  final `fsck -n` stopped on the known journaled-volume "Volume header needs minor repair"
+  quirk; verify_hfs now passes that line alone (3e40445), RESUME=1 redid the tweaks.
+  Tweaks applied; the data ark was SKIPPED (no container before first boot, as on kunzite;
+  Hactivation via ADT /chosen covers it).
+- Fresh backup: backup/full-20261204-142729 (all LUN GPTs, persist, modem, boot*, vbmeta*).
+- **Carve DONE** (the user typed WIPE ANDROID): GPT written + read back OK; ABL sees
+  iosroot 0x10000FB000 (64 GiB + 1004 KiB, LBA 107611904..124389370), userdata 0x6390D00000
+  (398.26 GiB); `fastboot -w` formatted userdata + metadata. Old GPT:
+  backup/gpt-sda-before-carve-20261204-142953. Slot still b. Log backup/carve-20261204.log.
+- **iOS USERSPACE RUNS ON GARNET (boot g3, 14:47:39, RAM-only `fastboot boot shim/out/shim-boot-g3.img`,
+  kernel xnu-boot-60, ADT --native, sweettouch=0, rd=ufsroot0 ufsroot=iosroot):** USB CDC-ECM up 40 s
+  after handoff, `ping 192.168.7.2` 0.4 ms. Live console (UDP 5140, backup/ios-boot-g3-20261204.log):
+  SpringBoard[26] + backboardd[56] alive (SMP sampler: threads parked in mach_msg/semwait),
+  mount_hfs ran, fairplayd.H2 + bluetoothd respawn loop (no hardware: expected). :8022 agent
+  refuses (not in this image). Screen state: ask the user / photo.
+  - First `fastboot boot` after the flash: ABL froze at "Booting" (no OKAY), ignored
+    `fastboot reboot bootloader`; Power+VolDown sent it to Qualcomm crashdump (USB 05c6:900e);
+    holding Power+VolDown ~20 s -> fastboot; the retry booted at once. (Same as kunzite.)
+  - PC side: `nc` missing (python UDP listener instead); ufw was dropping UDP 5140 -> the user
+    approved `sudo ufw allow in on enp101s0f3u2 to any port 5140 proto udp`.
+- flash-root DONE: 24/24 sparse chunks, 340 s, exit 0 (backup/flash-root-20261204.log).
+
 Branch `garnet` = kunzite-sw c7593f3 + the garnet layer (see GARNET.md). Nothing here has
 run on a garnet yet: no phone was connected while it was written.
 
