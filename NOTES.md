@@ -1,6 +1,15 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
-**Patch 1005 BUILT, not booted:** CI run 47304439651 (72fdcae) success -> xnu/out-g6 (sha 3043c357...);
+**BOOT g6 (2026-12-04 17:31:31, 1005, RAM only): CRASHDUMP at the first GPI command (observed, live log
+backup/ios-boot-g6-20261204.log).** Slot A checked first in fastboot: unbootable no, successful yes,
+retry 6. Steps logged: se3 fw=0x102 if-disable=0x1 -> "SE3 into GPI mode" OK (dma-mode 1, gsi-event-en
+0xf) -> GPII 1-5 contexts all 0 (reads OK) -> apps SMMU not touched -> "step: first GPI write (EV
+ALLOCATE)" -> crashdump. The status-clear writes before it were fine. [guess] INTSET=0 out of reset
+= MSI mode: the command completion becomes a DMA write to MSI_BASE=0 -> SMMU/S2 fault -> reset.
+**Patch 1006** (1006-garnet-gpi-irq-mode-before-commands.patch): Linux's gpi_config_interrupts()
+order before any command - INTSET=1, all masks 0, MSI 0, scratch 0, read back.
+
+**Patch 1005 BUILT (crashed on g6, see above):** CI run 47304439651 (72fdcae) success -> xnu/out-g6 (sha 3043c357...);
 image shim/out/shim-boot-g6.img (sha e1bf78ea..., g4/g5 recipe, sweettouch=2, no SMMU access, no
 PMIC write). Before booting: Android rooted (KernelSU) so the iosroot log ring can be read from Android.
 

@@ -1,0 +1,71 @@
+garnet: GPI interrupt mode before the first command. Boot g6 (1005, logged steps) got through SE3
+into GPI mode and the GPII context reads (GPII 1-5 all NOT_ALLOCATED), with the apps SMMU untouched,
+then went to Qualcomm crashdump right at "step: first GPI write (EV ALLOCATE)" (g5's crash fits the
+same point). Linux's gpi_ch_init() calls gpi_config_interrupts() BEFORE any command: it sets
+GPII_n_CNTXT_INTSET = 1 (wired IRQ), MSI base 0, scratch 0, then the masks. Out of reset INTSET is 0
+= MSI, so the GPII reports the command completion as a memory write to MSI_BASE = 0: a DMA write to
+physical address 0 through the SMMU [guess: that fault is what reset the SoC].
+- gpi_init: log the interrupt registers as found; mask every source (TYPE, IEOB, CH, EV, GLOB,
+  GPII), MSI base 0, scratch 0/1 0, INTSET 1; clear latched status; stop if INTSET/masks read back
+  wrong. Commands are still polled through CHSTATE.
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index 8a6422f..48c93c3 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -640,6 +640,17 @@ kt_clocks(void)
+ #define G_GPII_STTS(n)   (0x23118u + 0x4000u * (n) - GPI_EE_OFF)
+ #define G_GPII_CLR(n)    (0x23128u + 0x4000u * (n) - GPI_EE_OFF)
+ #define G_ERROR_LOG(n)   (0x23200u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_TYPE_MSK(n)    (0x23088u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_CH_MSK(n)  (0x23098u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_EV_MSK(n)  (0x2309cu + 0x4000u * (n) - GPI_EE_OFF)
++#define G_IEOB_MSK(n)    (0x230b8u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GLOB_EN(n)     (0x23108u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GPII_EN(n)     (0x23120u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_INTSET(n)      (0x23180u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_MSI_LO(n)      (0x23188u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_MSI_HI(n)      (0x2318cu + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SCRATCH0(n)    (0x23400u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SCRATCH1(n)    (0x23404u + 0x4000u * (n) - GPI_EE_OFF)
+ /* context words */
+ #define CX_CONFIG        0x00u
+ #define CX_LENGTH        0x04u
+@@ -901,10 +912,35 @@ gpi_init(void)
+ 	kg.pa = ptoa_64(pn);
+ 	gd_clean(0, GD_SIZE);
+ 	uint32_t hi = (uint32_t)(kg.pa >> 32), lo = (uint32_t)kg.pa;
+-	/* interrupts stay masked: everything below is polled */
++	/*
++	 * g6: crashdump right at the first command (EV ALLOCATE). Out of reset INTSET is 0 =
++	 * MSI: the GPII reports a command completion by a memory write to MSI_BASE, which
++	 * is 0 -> a DMA write to physical 0 behind the SMMU. Linux's gpi_config_interrupts()
++	 * runs before any command and sets INTSET=1 (wired IRQ), MSI base 0, scratch 0. Here
++	 * the same, with every interrupt source MASKED (all polled), read back before going on.
++	 */
++	printf("SWEET TOUCH: gpi irq regs as found: type-msk=%#x intset=%#x msi=%#x/%#x glob-en=%#x gpii-en=%#x\n",
++	    gr(G_TYPE_MSK(n)), gr(G_INTSET(n)), gr(G_MSI_HI(n)), gr(G_MSI_LO(n)), gr(G_GLOB_EN(n)), gr(G_GPII_EN(n)));
++	gw(G_TYPE_MSK(n), 0);
++	gw(G_IEOB_MSK(n), 0);
++	gw(G_SRC_CH_MSK(n), 0);
++	gw(G_SRC_EV_MSK(n), 0);
++	gw(G_GLOB_EN(n), 0);
++	gw(G_GPII_EN(n), 0);
++	gw(G_MSI_LO(n), 0);
++	gw(G_MSI_HI(n), 0);
++	gw(G_SCRATCH0(n), 0);
++	gw(G_SCRATCH1(n), 0);
++	gw(G_INTSET(n), 1);                            /* wired IRQ, never MSI */
+ 	gw(G_GLOB_CLR(n), gr(G_GLOB_STTS(n)));
+ 	gw(G_GPII_CLR(n), gr(G_GPII_STTS(n)));
+ 	gw(G_ERROR_LOG(n), 0);
++	uint32_t intset = gr(G_INTSET(n)), tmsk = gr(G_TYPE_MSK(n));
++	printf("SWEET TOUCH: gpi irq regs now: type-msk=%#x intset=%#x\n", tmsk, intset);
++	if (!(intset & 1u) || (tmsk & 0x7fu)) {
++		printf("SWEET TOUCH: gpi: INTSET/masks did not stick; no command sent; stopping\n");
++		return false;
++	}
+ 
+ 	kt_step("first GPI write (EV ALLOCATE)");
+ 	gw(G_EV_CMD(n), 0u << 24);                     /* EV ALLOCATE */
