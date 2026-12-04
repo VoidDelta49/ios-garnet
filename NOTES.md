@@ -1,5 +1,18 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g9 (2026-12-04 19:42:55, 1008 + IOVDD, RAM only): CRASHDUMP at the TX doorbell (observed, LIVE
+log backup/ios-boot-g9-20261204.log + ring backup/ios-ring-g9-20261204.txt).** Slot A healthy before
+and after. UFS CB2: cbar=0x1f000 cba2r=0x1 tcr=0 fsr=0x400. 0x416 joined it: SMR6 0x80000416 S2CR
+0x2 OK. "RX doorbell survived" (rx rp unchanged at base, wp +0x10), GPII state clean, then reset
+right at "step: TX doorbell (CONFIG0 + GO + DMA)". Clocks checked against garnet-t-oss
+gcc-parrot.c: identical. Android FDT: spi@a8c000 interconnects qup-core clk_virt 39->577,
+qup-config gem_noc 2->cnoc2 545, qup-memory aggre2_noc 10 (MASTER_QUP_1)->mc_virt 512 (EBI1);
+parrot.c: aggre2 -> snoc via qnm_aggre2_noc = BCM SN3 (no keepalive). UFS/USB are on aggre1 (SN2).
+**Patch 1009** (commit 1c112db, CI run 47328923705): RPMh ACTIVE vote SN3 x=1 y=1 before EV
+ALLOCATE (stop if it fails); generic TCS sender; BCM cmd-db lookup. Next image g10 (+ IOVDD).
+Sources fetched for reference (scratchpad, not in git): garnet-t-oss gcc-parrot.c, parrot.c,
+qcom,parrot.h, bcm-voter.c.
+
 **BOOT g8 (2026-12-04 19:22:43, 1007 + sweettouchiovdd=1, RAM only, automated): CRASHDUMP at the first
 GPI transfer again (observed; live log empty, the sudo prompt was not answered; iosroot ring
 backup/ios-ring-g8-20261204.txt flush #43).** Slot A healthy before and after. New facts:
