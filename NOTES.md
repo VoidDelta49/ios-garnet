@@ -18,7 +18,11 @@
   after handoff, `ping 192.168.7.2` 0.4 ms. Live console (UDP 5140, backup/ios-boot-g3-20261204.log):
   SpringBoard[26] + backboardd[56] alive (SMP sampler: threads parked in mach_msg/semwait),
   mount_hfs ran, fairplayd.H2 + bluetoothd respawn loop (no hardware: expected). :8022 agent
-  refuses (not in this image). Screen state: ask the user / photo.
+  refuses (not in this image). Screen: Apple logo (user, ~14:53) during the first-boot setup;
+  **PosterBoard (lock screen) started by 15:02:55, ~15 min after handoff** (kunzite: ~16 min).
+  AegirPoster (astronomy wallpaper extension) aborts twice (sig 6, no GPU/Metal, as on kunzite).
+  triald/coreduetd/duetexpertd/suggestd/searchd/siri AKS sel 17 calls all return 0.
+  Charging under iOS still unknown (ADSP owns the charger): battery was ~39 % at boot.
   - First `fastboot boot` after the flash: ABL froze at "Booting" (no OKAY), ignored
     `fastboot reboot bootloader`; Power+VolDown sent it to Qualcomm crashdump (USB 05c6:900e);
     holding Power+VolDown ~20 s -> fastboot; the retry booted at once. (Same as kunzite.)
