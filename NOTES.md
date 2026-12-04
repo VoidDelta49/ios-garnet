@@ -1,5 +1,21 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**CI FORK + NEXT STEPS (2026-12-04 evening):**
+- User chose a PUBLIC fork: https://github.com/VoidDelta49/ios-garnet (remote `fork`, branch
+  `garnet` pushed; Actions enabled via API). Checked before: no serials/dumps tracked, garnet
+  commits use the noreply address. First run 47294566190 failed at once: GitHub retired the
+  `macos-14` runner -> xnu.yml now `macos-15` (commit 489c68c). Run **47294664854** (kernel with
+  1002 + 1003) in progress, cold ccache. RISK: macos-15 may only carry Xcode 16, whose iig emits
+  IORPC.kernelContent (the workflow picks the oldest Xcode on the image).
+- Roadmap agreed with the user (touch, then GPU, battery later):
+  1. Touch: CI kernel -> RAM-only boot with `sweettouch=2`, read the 1003 probe over UDP 5140.
+     Same boot: CHARGING TEST (Android % before, iOS ~30 min plugged in, Android % after).
+  2. GPU: same Adreno 710 as kunzite (garnet DT: kgsl-3d0@3d00000, Adreno710v1, chipid 0x7010000).
+     Kernel side is in the kunzite patches (cmdline `kgpu=21 kgpu_keep=1`). Missing: the userland
+     (libOSMesa, libtopaz-gl, libtopaz-inject, backboardd wrapper) - mk-mesa-mac.sh/mk-topaz-gl.sh
+     need macOS/xcrun: plan = a macOS CI job, then add /topaz/* to the root image and reflash iosroot.
+  3. Battery gauge: ADSP PAS + GLINK + battmgr (weeks); static fallback until then.
+
 **WIPE DAY 2026-12-04 (observed, newest first):**
 - **Android FIXED, now on SLOT A (2026-12-04 ~16:00):** `adb sideload crDroidAndroid-17.0-20261120-garnet-v13.1.zip`
   (user's zip, 1991004069 B, payload SHA-256 matched payload_properties FILE_HASH; 12 slot-a
