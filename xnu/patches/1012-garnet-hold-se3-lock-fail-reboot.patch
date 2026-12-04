@@ -1,0 +1,100 @@
+garnet: take SE3's GSI lock and keep it; optional reboot when the touch bring-up fails. Boot g12
+(1011, 2026-12-04 21:39): NO RESET for the first time. Self-test: LOCK event yes (1 us), UNLOCK event
+yes, CONFIG0 alone event yes = the GPI's memory round trip through Gunyah's virtual SMMU works and SE3
+takes its config. Then the real transfer (CONFIG0 + GO + DMA) was never fetched: tx rp stayed at
+the last self-test TRE, no event, 40 failures, "gpi: too many failures; stopping", phone alive in
+iOS. g7-g11 (same GO, no LOCK before it) reset the SoC [guess, strong: SE3 is in Qualcomm's TUI
+"locked SE" mode - a GO from a GPII that does not hold the SE lock is an access violation while
+the lock is taken elsewhere, and waits forever once it was released].
+- gpi_selftest(): LOCK, then keep the lock (sweettouchlock=0 = g12's LOCK/UNLOCK/CONFIG0 order).
+- sweettouchfailreboot=1 (test images only): when the FT bring-up fails, wait 5 s for the logs,
+  then PSCI SYSTEM_RESET (SMC 0x84000009) - this port has no restart path otherwise, and an
+  unattended test run must end back in Android.
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index 6958c86..e97fda1 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -158,6 +158,7 @@ static struct {
+ 	bool fts;               /* garnet-1003: sweettouch=2, FocalTech FT3683G */
+ 	bool gpi;               /* garnet-1004: SE3 driven through GPI DMA */
+ 	bool iovdd;             /* garnet-1004: sweettouchiovdd=1 may switch IOVDD on */
++	bool failed;            /* garnet-1012: the FT bring-up gave up */
+ 	unsigned ft_noresp;
+ 	unsigned depth, div, logleft, stale_ms;
+ 	int clk_idx;
+@@ -1293,6 +1294,19 @@ gpi_selftest(void)
+ 		printf("SWEET TOUCH: gpi selftest: no LOCK event (%d): the GPI cannot complete a memory round trip; stopping\n", e);
+ 		return e;
+ 	}
++	/*
++	 * garnet-1012: g12 = LOCK, UNLOCK, CONFIG0 (all events), then the transfer's TREs were never
++	 * fetched (tx rp stuck) - and no reset, where g7-g11 (no LOCK first) reset at the same GO.
++	 * [guess, strong] SE3 runs in the TUI "locked SE" mode: a GO needs this GPII to HOLD the SE
++	 * lock (vendor spi-msm-geni: LOCK ... transfers ... UNLOCK for a shared SE). We are the only
++	 * user: take the lock once and keep it. sweettouchlock=0 = g12's LOCK/UNLOCK/CONFIG0 sequence.
++	 */
++	int keep = 1;
++	(void)PE_parse_boot_argn("sweettouchlock", &keep, sizeof(keep));
++	if (keep) {
++		printf("SWEET TOUCH: gpi: holding the SE3 lock for this GPII from now on\n");
++		return 0;
++	}
+ 	e = gpi_selftest_step("UNLOCK TRE", 0, 0, TRE_TYPE(TRE_UNLOCK) | TRE_IEOB);
+ 	if (e) {
+ 		printf("SWEET TOUCH: gpi selftest: no UNLOCK event (%d); stopping\n", e);
+@@ -2113,6 +2127,7 @@ ft_run(void)
+ 	ft_pin_dump("powered");
+ 	if (kt.gpi) {
+ 		if (gpi_selftest()) {
++			kt.failed = true;
+ 			return;
+ 		}
+ 		kt_step("first GPI transfer (FT probe)");
+@@ -2120,6 +2135,7 @@ ft_run(void)
+ 	int err = ft_probe();
+ 	printf("SWEET TOUCH: FT3683G probe err=%d\n", err);
+ 	if (err) {
++		kt.failed = true;
+ 		return;
+ 	}
+ 	ft_edge_latch_init();
+@@ -2158,6 +2174,27 @@ ft_run(void)
+ 	kt_report(0, kt.x, kt.y);
+ }
+ 
++/*
++ * garnet-1012: unattended test runs. This port has no restart path (PE_halt_restart is never set),
++ * so a failed touch run would leave the phone in iOS until someone holds power. With
++ * sweettouchfailreboot=1 a failed FT bring-up waits 5 s (the logs leave the phone) and asks the
++ * firmware for PSCI SYSTEM_RESET (SMC 0x84000009, Linux's psci "smc" conduit; Gunyah handles it).
++ */
++static void
++kt_fail_reboot(void)
++{
++	int on = 0;
++	(void)PE_parse_boot_argn("sweettouchfailreboot", &on, sizeof(on));
++	if (!on || !kt.failed) {
++		return;
++	}
++	printf("SWEET TOUCH: bring-up failed and sweettouchfailreboot=1: PSCI SYSTEM_RESET in 5 s\n");
++	kt_wait(5000);
++	register uint64_t x0 __asm__("x0") = 0x84000009ull;
++	__asm__ volatile ("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
++	printf("SWEET TOUCH: PSCI SYSTEM_RESET returned %#llx\n", (unsigned long long)x0);
++}
++
+ static void
+ kt_thread(void *arg, wait_result_t result)
+ {
+@@ -2251,6 +2288,9 @@ kt_thread(void *arg, wait_result_t result)
+ 	kt_report(0, kt.x, kt.y);
+ out:
+ 	printf("SWEET TOUCH: stopped\n");
++	if (kt.fts) {
++		kt_fail_reboot();
++	}
+ 	(void)thread_terminate(current_thread());
+ 	thread_block(THREAD_CONTINUE_NULL);
+ }

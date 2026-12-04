@@ -1,5 +1,14 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g12 (2026-12-04 21:39:08, 1011 + IOVDD, RAM only, unattended gcycle.sh): NO RESET (first time).**
+Live log backup/ios-boot-g12-20261204.log. Self-test: LOCK event yes in 1 us (tx rp +0x10, ev rp +0x10),
+UNLOCK event yes, CONFIG0 alone event yes -> GPI memory round trip through Gunyah's vSMMU (stream 0x416
+joined CB2) WORKS, SE3 accepts CONFIG0. Then the first real transfer: RX doorbell ok, TX doorbell:
+"gpi xfer len=10 done=0" x40, tx rp stuck at 0x...030 (the new TREs never fetched), err=0, no events;
+"FT3683G probe err=19", "stopped"; phone kept running iOS (no touch). [guess, strong] SE3 is in the
+TUI locked-SE mode: GO needs the GPII to hold the SE lock. **Patch 1012**: keep the LOCK;
+sweettouchfailreboot=1 = PSCI SYSTEM_RESET 5 s after a failed bring-up (unattended runs).
+
 **g11 crashdump read (2026-12-04 20:33, tools/sahara-crashdump.py, udev rule
 /etc/udev/rules.d/51-qcom-crashdump.rules added by the user = uaccess for 05c6:900e, no sudo now).**
 Region table: OCIMEM, AOP code/data/MSGRAM0-15, SHRM, DCC SRAM/CFG, CD_STRCT/BTDDR/BTIMM/SHIMM (at
