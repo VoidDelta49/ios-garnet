@@ -1,6 +1,14 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
 **WIPE DAY 2026-12-04 (observed, newest first):**
+- **Android FIXED, now on SLOT A (2026-12-04 ~16:00):** `adb sideload crDroidAndroid-17.0-20261120-garnet-v13.1.zip`
+  (user's zip, 1991004069 B, payload SHA-256 matched payload_properties FILE_HASH; 12 slot-a
+  partitions incl. recovery, no GPT) from OrangeFox -> "Update successfully applied"; reboot
+  recovery, Format Data (stale decompressed apexes from the old build), reboot -> **setup screen**
+  (user). Slot b still holds the corrupt 20261118 system: copy-slot copies a -> b (non-super
+  partitions only), and **the shim now goes to boot_b**. KernelSU gone (stock boot): re-root.
+  Root unknown/USB debugging off until the user sets Android up. ufw rule for UDP 5140 on the
+  phone's USB link stays (for the next iOS boot's live log).
 - **Android after the carve: boot-animation loop.** OrangeFox (adb works there): /metadata got
   ext4, /data decrypted fine, but 17 zygote64 tombstones: "libadbconnection_client.so not found"
   (com.android.adbd capex never decompressed; all other apexes were), plus camera provider
