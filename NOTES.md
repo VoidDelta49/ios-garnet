@@ -1,5 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g7 (2026-12-04 18:38:59, 1006, RAM only): CRASHDUMP at the first GPI transfer (observed).**
+Slot A checked before and after: unbootable no, successful yes, retry 6. Live UDP log empty (the
+crash came before the sudo for sweet-usbnet was typed); steps from the iosroot ring
+(backup/ios-ring-g7-20261204.txt, flush #43). **1006 fixed EV ALLOCATE:** irq regs as found
+type-msk=0x7f intset=0 msi=junk glob-en=0 gpii-en=0xf -> now type-msk=0 intset=1; EV ALLOCATE, CH
+ALLOCATE, CH START all OK ("GPII 1 started, rings at 0x905350000", ch0=0x1020001a ch1=0x10200112
+ev=0x10110012, err=0). L9E vote OK, IOVDD still off (no PMIC write). Last line: "step: first GPI
+transfer (FT probe)", then 2 USB events (the 1.5 s pause), then reset = the doorbell / first TRE fetch.
+[guess, strong] the apps SMMU faults GPI's stream 0x416: Android's dmesg says arm-smmu 15000000 is
+SMMUv2, stage 1 only, 126 SMRs (num-smr-override 0x78 = 120), 77 CBs, qcom,skip-init, and
+"preserved 1 qcom,handoff-smrs boot mapping" (handoff-smrs = id 0x800 mask 0x402, not 0x416). So at
+handoff 0x416 has no SMR and unmatched streams fault. Linux (HLOS) programs this SMMU itself, so the
+hypervisor lets HLOS write it. DT: gpi-dma@a00000 iommus <&apps_smmu 0x416 0x0>, dma-coherent,
+memory-region phandle 0x1c7, static-gpii-mask 1.
+Next (1007): before the first transfer, find a free SMR (valid bit 31 clear, index < 120), write
+S2CR = bypass (TYPE 1), then SMR = valid | id 0x416 mask 0; log the read-backs and sCR0. Pause step first.
+
 **Patch 1006 BUILT (not booted yet):** CI run 47312818458 (cf5318d) success (runs 47307850434 attempts
 1+2 failed: no macOS arm64 runner acquired, capacity, not code) -> xnu/out-g7 (sha ed5d6fb9...,
 has "gpi irq regs now"); image shim/out/shim-boot-g7.img (sha 71a4962c..., same recipe as g6,
