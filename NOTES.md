@@ -1,6 +1,17 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
-**Patch 1004 (GPI DMA touch) BUILT, not booted:** CI run 47300899597 (de594eb) success ->
+**BOOT g5 (2026-12-04 17:08:22, 1004 kernel, RAM only): CRASHDUMP.** User: screen gray -> off ->
+crashdump (05c6:900e). Live log (backup/ios-boot-g5-20261204.log) ends at "SWEET TOUCH: gcc vote ...
+clk-idx=0 ok=1" (not even g4's next "se3 fw=" line: the last ~1-2 s never left). UFS ring pulled from
+OrangeFox (`fastboot boot` of ~/Downloads/OrangeFox-R12.0_1-garnet/recovery.img works from RAM: ABL
+says "Status read failed" but it boots, adb is root; then tools/sweet-log-pull.sh) ->
+backup/ios-ring-g5-20261204.txt: flush #36 ends even earlier (before the touch start). [guess]
+Gunyah owns the apps SMMU on this SoC: 1004's SMMU reads at 0x15000000 are suspect #1, the first GPI
+register access #2. **Patch 1005** (xnu/patches/1005-garnet-touch-gpi-safe-steps.patch): SMMU never
+touched by default (sweettouchsmmu=1 read, 2 fix), kt_step() = log + 1.5 s pause before each risky
+access. Recovery: Power+VolDown ~20 s -> fastboot; nothing written.
+
+**Patch 1004 (GPI DMA touch) BUILT (crashed on g5, see above):** CI run 47300899597 (de594eb) success ->
 xnu/out-g5 (sha f5d1a243...). Images (g4 recipe, new kernel): shim/out/shim-boot-g5.img (sha
 96d5331a..., PMIC read-only) and shim/out/shim-boot-g5p.img (sha 1513db9a..., + sweettouchiovdd=1 =
 PM6150L GPIO3 write, needs the user's OK). Local compile check recipe: the CI log's exact clang

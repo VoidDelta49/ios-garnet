@@ -1,0 +1,121 @@
+garnet: touch over GPI, safer bring-up after boot g5. g5 (1004) went screen gray -> off -> Qualcomm
+crashdump within ~2 s after "SWEET TOUCH: gcc vote ... ok=1"; the UDP log and the UFS log ring both
+stop there, so the faulting access is unknown. Crashdump (not an XNU panic screen) points at a
+firmware/hypervisor-level fault. First suspect: the new apps SMMU reads at 0x15000000 (on this SoC
+Gunyah owns the apps SMMU; topaz, where that code came from, has no hypervisor). Second: the first
+GPI register access.
+- sweettouchsmmu: 0 (new default) never touches the apps SMMU and assumes GPI DMA passes physical
+  addresses as UFS's does; 1 = read-only route check; 2 = check + identity context bank (1004's).
+- kt_step(): log a line, then wait 1.5 s, before each risky access (SE3 into GPI mode, first GPI
+  register read, SMMU read if enabled, first GPI write, first GPI transfer, the PMIC GPIO3 write),
+  so the next crash shows its step in the live log and in the UFS ring (ufslogsecs=1).
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index 951f10d..8a6422f 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -678,13 +678,20 @@ kt_clocks(void)
+ #define SMMU_SID_GPI1    0x416u          /* gpi_dma1 iommus */
+ #define SMMU_SID_UFS     0x020u          /* ufshc iommus (works with physical addresses) */
+ 
++static void
++kt_step(const char *what)
++{
++	printf("SWEET TOUCH: step: %s (pausing 1.5 s first)\n", what);
++	kt_wait(1500);
++}
++
+ static struct {
+ 	vm_offset_t regs, va;
+ 	uint64_t pa;
+ 	unsigned n;                     /* GPII in use */
+ 	uint32_t txw, rxw, evr, evw;    /* ring offsets */
+ 	unsigned fails, logged;
+-	unsigned smmu;                  /* sweettouchsmmu */
++	int smmu;                       /* sweettouchsmmu: 0 off (default), 1 read, 2 read + fix */
+ } kg;
+ 
+ static inline uint32_t
+@@ -850,6 +857,7 @@ gpi_init(void)
+ 		printf("SWEET TOUCH: gpi map failed\n");
+ 		return false;
+ 	}
++	kt_step("first GPI register read (gpii contexts)");
+ 	int pick = -1;
+ 	for (unsigned n = 0; n < GPI_MAX_GPII; ++n) {
+ 		if (!(GPI_GPII_MASK & (1u << n))) {
+@@ -867,12 +875,19 @@ gpi_init(void)
+ 		return false;
+ 	}
+ 	unsigned n = kg.n = (unsigned)pick;
+-	int r = kt_smmu_route(SMMU_SID_UFS, "ufs", false);     /* comparison only */
+-	(void)r;
+-	r = kt_smmu_route(SMMU_SID_GPI1, "gpi1", kg.smmu != 0);
+-	if (r != 1) {
+-		printf("SWEET TOUCH: gpi: stream %#x has no physical route (%d); stopping\n", SMMU_SID_GPI1, r);
+-		return false;
++	if (kg.smmu) {
++		/* g5: crashdump right after the clocks; the apps SMMU (Gunyah's on this SoC) is the
++		 * first suspect, so it is only touched on request (sweettouchsmmu=1 read, 2 fix). */
++		kt_step("apps SMMU read (sweettouchsmmu)");
++		int r = kt_smmu_route(SMMU_SID_UFS, "ufs", false);     /* comparison only */
++		(void)r;
++		r = kt_smmu_route(SMMU_SID_GPI1, "gpi1", kg.smmu >= 2);
++		if (r != 1) {
++			printf("SWEET TOUCH: gpi: stream %#x has no physical route (%d); stopping\n", SMMU_SID_GPI1, r);
++			return false;
++		}
++	} else {
++		printf("SWEET TOUCH: gpi: apps SMMU not touched (sweettouchsmmu=0); assuming GPI DMA passes physical addresses, as UFS does\n");
+ 	}
+ 	if (kmem_alloc_contig(kernel_map, &kg.va, GD_SIZE, PAGE_MASK, 0, 0,
+ 	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+@@ -891,6 +906,7 @@ gpi_init(void)
+ 	gw(G_GPII_CLR(n), gr(G_GPII_STTS(n)));
+ 	gw(G_ERROR_LOG(n), 0);
+ 
++	kt_step("first GPI write (EV ALLOCATE)");
+ 	gw(G_EV_CMD(n), 0u << 24);                     /* EV ALLOCATE */
+ 	if (!gpi_wait_state(G_EV_CNTXT(n), 1, G_SRC_EV_CLR(n))) {
+ 		gpi_dump("EV ALLOCATE timeout");
+@@ -1052,6 +1068,7 @@ kt_se_init_gpi(void)
+ 		printf("SWEET TOUCH: SE3 has an active command; stopping\n");
+ 		return false;
+ 	}
++	kt_step("SE3 into GPI mode");
+ 	kt_wr(kt.se, SE_M_IRQ_CLR, 0xffffffffu);
+ 	kt_wr(kt.se, SE_S_IRQ_CLR, 0xffffffffu);
+ 	kt_wr(kt.se, SE_DMA_TX_CLR, 0xffffffffu);
+@@ -1615,6 +1632,7 @@ static void
+ ft_iovdd_on(void)
+ {
+ 	uint8_t outctl = 0;
++	kt_step("PMIC GPIO3 write (sweettouchiovdd=1)");
+ 	(void)sweet_spmi_peek(KT_L7E_SID, FT_GPIO3_BASE + 0x45u, &outctl);
+ 	int e1 = ft_spmi_write(KT_L7E_SID, FT_GPIO3_BASE + 0x44u, 0x80u);
+ 	int e2 = ft_spmi_write(KT_L7E_SID, FT_GPIO3_BASE + 0x40u, 0x01u);
+@@ -1794,6 +1812,9 @@ ft_run(void)
+ 	kt_wait(40);
+ 	ft_reset_pulse(200);
+ 	ft_pin_dump("powered");
++	if (kt.gpi) {
++		kt_step("first GPI transfer (FT probe)");
++	}
+ 	int err = ft_probe();
+ 	printf("SWEET TOUCH: FT3683G probe err=%d\n", err);
+ 	if (err) {
+@@ -1933,11 +1954,11 @@ kunzite_touch_init(void)
+ 	(void)PE_parse_boot_argn("sweettouchdiv", &div, sizeof(div));
+ 	(void)PE_parse_boot_argn("sweettouchlog", &logn, sizeof(logn));
+ 	(void)PE_parse_boot_argn("sweettouchstale", &stale_ms, sizeof(stale_ms));
+-	int iovdd = 0, smmu = 1;
++	int iovdd = 0, smmu = 0;
+ 	(void)PE_parse_boot_argn("sweettouchiovdd", &iovdd, sizeof(iovdd));
+ 	(void)PE_parse_boot_argn("sweettouchsmmu", &smmu, sizeof(smmu));
+ 	kt.iovdd = iovdd == 1;
+-	kg.smmu = smmu != 0;
++	kg.smmu = smmu;
+ 	if (!enabled) {
+ 		printf("SWEET TOUCH: disabled (sweettouch=0)\n");
+ 		return;
