@@ -1,0 +1,105 @@
+garnet: GPI joins the UFS's SMMU route; the first transfer in logged halves. Boot g8 (1007 +
+IOVDD) got stream 0x416 an SMR and a new identity CB6 (read back OK) and switched IOVDD on
+(GPIO3 mode 1, dig-out 0x80), then still reset at "step: first GPI transfer". The same log shows
+the route UFS DMA uses: SMR2 sid 0x20 -> S2CR 0x2 -> CB2, SCTLR 0x0a9f00e0 (M=0, memattr WB,
+shareable), set up by the bootloader and known to work [guess: a CB we configure ourselves is
+not backed by the hypervisor's stage 2 the way CB2 is].
+- kt_smmu_route: when the UFS stream has an identity CB, log its CBAR/CBA2R/TCR/FSR and remember
+  its S2CR; the fix for 0x416 then writes that same S2CR (joins CB2) instead of building a CB.
+  1007's own CB stays as the fallback when there is no such route.
+- gpi_xfer, first transfer only: log + pause before the RX doorbell (the GPI's first memory
+  fetch), 1.2 s, log the RX read pointer and the GPII state, then log + pause before the TX
+  doorbell. A crash now names which half killed it.
+Checked: compiles with CI's exact flags (no errors). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index f92b819..e468bfa 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -710,7 +710,8 @@ static struct {
+ 	unsigned n;                     /* GPII in use */
+ 	uint32_t txw, rxw, evr, evw;    /* ring offsets */
+ 	unsigned fails, logged;
+-	bool first_ok;
++	bool first_ok, split_done;
++	uint32_t ref_s2cr;               /* garnet-1008: UFS's working identity route, 0 = none */
+ 	int smmu;                       /* sweettouchsmmu: 0 off, 1 read, 2 read + fix (default) */
+ } kg;
+ 
+@@ -795,9 +796,41 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 	printf("SWEET TOUCH: smmu %s sid %#x: sCR0=%#x ID0=%#x ID1=%#x smrs=%u cbs=%u page=%#x x%u slot=%d smr=%#x s2cr=%#x sctlr=%#x -> %s\n",
+ 	    name, sid, cr0, id0, id1, nsmr, ncb, psize, npage, slot, smr, s2cr, sctlr,
+ 	    route == 1 ? "passes physical addresses" : route == 0 ? "would fault" : "translated (unusable)");
++	vm_offset_t gr1 = s + psize;
++	if (slot >= 0 && route == 1 && ((s2cr >> 16) & 3u) == 0u && (s2cr & 0xffu) < ncb) {
++		/* garnet-1008: a stream that already reaches memory through an identity CB (UFS: the
++		 * bootloader's CB2) - remember its S2CR, log the CB's setup */
++		uint32_t cb = s2cr & 0xffu;
++		printf("SWEET TOUCH: smmu %s CB%u: cbar=%#x cba2r=%#x tcr=%#x fsr=%#x\n", name, cb,
++		    kt_rd(gr1, 4u * cb), kt_rd(gr1, 0x800u + 4u * cb),
++		    kt_rd(s + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize, 0x30),
++		    kt_rd(s + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize, 0x58));
++		if (!kg.ref_s2cr) {
++			kg.ref_s2cr = s2cr | 0x80000000u;   /* bit 31 marks "set" (S2CR bit 31 is reserved) */
++		}
++	}
+ 	if (route != 0 || !fix) {
+ 		return route;
+ 	}
++	if (slot < 0) {
++		slot = freeslot;
++	}
++	if (kg.ref_s2cr && slot >= 0) {
++		/* Same route as UFS: this stream joins the bootloader's identity CB. */
++		uint32_t ref = kg.ref_s2cr & 0x7fffffffu;
++		kt_wr(s, 0xc00u + 4u * (uint32_t)slot, ref);
++		kt_wr(s, 0x800u + 4u * (uint32_t)slot, (1u << 31) | sid);
++		kt_wr(s, 0x70, 0);
++		for (unsigned i = 0; i < 100000u && (kt_rd(s, 0x74) & 1u); ++i) {
++			delay(1);
++		}
++		smr = kt_rd(s, 0x800u + 4u * (uint32_t)slot);
++		s2cr = kt_rd(s, 0xc00u + 4u * (uint32_t)slot);
++		bool ok = (smr >> 31) && kt_smr_match(smr, sid) && s2cr == ref;
++		printf("SWEET TOUCH: smmu %s joins the UFS route: SMR%d smr=%#x s2cr=%#x -> %s\n", name, slot, smr, s2cr,
++		    ok ? "OK" : "NOT as written");
++		return ok ? 1 : 0;
++	}
+ 	/*
+ 	 * Identity context bank (SCTLR.M=0) for this stream: Linux arm-smmu-qcom's bypass quirk
+ 	 * (CBAR S1_TRANS_S2_BYPASS, SCTLR 0) and TopazModem's WLAN route; this SMMU turns a
+@@ -817,14 +850,11 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 			break;
+ 		}
+ 	}
+-	if (slot < 0) {
+-		slot = freeslot;
+-	}
+ 	if (slot < 0 || cb < 0 || (uint64_t)(npage + (uint32_t)cb + 1u) * psize > SMMU_APPS_SIZE) {
+ 		printf("SWEET TOUCH: smmu: no free SMR/CB (slot %d cb %d)\n", slot, cb);
+ 		return 0;
+ 	}
+-	vm_offset_t gr1 = s + psize, cbp = s + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize;
++	vm_offset_t cbp = s + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize;
+ 	kt_wr(cbp, 0x58, 0xffffffffu);          /* FSR */
+ 	kt_wr(cbp, 0x20, 0);                    /* TTBR0 */
+ 	kt_wr(cbp, 0x24, 0);
+@@ -1079,7 +1109,18 @@ gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ 	 * TX completion ends the duplex transfer, the RX ring's read pointer confirms the data.
+ 	 */
+ 	gpi_tre(GD_RXR, &kg.rxw, lo + GD_RXB, hi, len, TRE_TYPE(TRE_DMA));
++	if (!kg.first_ok && !kg.split_done) {
++		kt_step("RX doorbell (the GPI's first memory fetch)");
++	}
+ 	gw(G_CH_DB(n, 1), lo + GD_RXR + kg.rxw);
++	if (!kg.first_ok && !kg.split_done) {
++		kg.split_done = true;
++		kt_wait(1200);          /* lets the persistent log flush before the next step */
++		printf("SWEET TOUCH: gpi: RX doorbell survived: rx rp=%#x (wp %#x)\n",
++		    gr(G_CH_CNTXT(n, 1) + CX_RP_LO), lo + GD_RXR + kg.rxw);
++		gpi_dump("after RX doorbell");
++		kt_step("TX doorbell (CONFIG0 + GO + DMA: the first SPI transfer)");
++	}
+ 	/* TX: CONFIG0 (8-bit words, packing, mode 0, clock), GO full duplex on CS0, DMA */
+ 	gpi_tre(GD_TXR, &kg.txw, (8u - 4u) | (1u << 24) | (1u << 25), 0,
+ 	    (kt.div & 0xfffu) | (((uint32_t)kt.clk_idx & 0xfu) << 16), TRE_TYPE(TRE_CONFIG0) | TRE_CHAIN);
