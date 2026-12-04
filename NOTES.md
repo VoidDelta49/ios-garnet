@@ -1,5 +1,9 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Patch 1005 BUILT, not booted:** CI run 47304439651 (72fdcae) success -> xnu/out-g6 (sha 3043c357...);
+image shim/out/shim-boot-g6.img (sha e1bf78ea..., g4/g5 recipe, sweettouch=2, no SMMU access, no
+PMIC write). Before booting: Android rooted (KernelSU) so the iosroot log ring can be read from Android.
+
 **AFTER g5 (17:15-17:20): phone booted to OrangeFox and hung at its splash on every reboot (observed).**
 Cause: slot A (Android) was marked UNBOOTABLE (bootctl is-slot-bootable 0 -> 70) and ABL fell back
 to slot B (old corrupt 20261118 system, recovery_b = OrangeFox), plus misc held a BCB
