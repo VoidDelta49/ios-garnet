@@ -1,5 +1,14 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Patch 1004 (GPI DMA touch) BUILT, not booted:** CI run 47300899597 (de594eb) success ->
+xnu/out-g5 (sha f5d1a243...). Images (g4 recipe, new kernel): shim/out/shim-boot-g5.img (sha
+96d5331a..., PMIC read-only) and shim/out/shim-boot-g5p.img (sha 1513db9a..., + sweettouchiovdd=1 =
+PM6150L GPIO3 write, needs the user's OK). Local compile check recipe: the CI log's exact clang
+line for kunzite_touch.c, shlex-split, paths moved to the downloaded xnu-buildtree artifact,
+`--target=arm64-apple-macos13 -fsyntax-only` (run from build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT).
+Watch in g5's log: "smmu ufs/gpi1 sid", "gpii N as found", "se3 in GPI mode", "gpi: GPII N started",
+"gpi ready" rp values, "FT probe" raw bytes / "gpi xfer ... failed".
+
 **BOOT g4 (2026-12-04 16:27:02, RAM-only `fastboot boot shim/out/shim-boot-g4.img`, slot a, observed):**
 ABL accepted it at once. Live log backup/ios-boot-g4-20261204.log (tools/sweet-usbnet.sh: the
 interface is first usb0 and is renamed to enp101s0f3u2 a moment later -> the first run failed with
