@@ -1,5 +1,18 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g11 (2026-12-04 20:25:07, 1010 + IOVDD, RAM only, automated): CRASHDUMP at the TX doorbell again
+(observed, live log backup/ios-boot-g11-20261204.log).** GPII 0 was free, allocated and started cleanly
+(ch0=0x1020000a ch1=0x10200102 ev=0x10110002), SMMU route + SN3 vote + IOVDD as before, RX doorbell
+survived; reset at "step: TX doorbell". So the static GPII alone is not it either. Checked and
+identical to Xiaomi's gpi.c / spi-msm-geni.c: ring/context/scratch/QOS writes, TRE layouts, event
+format; SE3 clock = DFS level 0 = XO 19.2 MHz /1, SPI /4 = 4.8 MHz. No mainline SM7435 port exists
+(only Mu-Silicium UEFI). Stop guessing: tools/sahara-crashdump.py (new, stdlib only) reads the
+crashdump's Sahara memory-debug table, saves only small regions (never DDR*), then resets the phone
+(normal boot). Needs root: /dev/bus/usb for 05c6:900e is root:root 664 (no uaccess tag). With a
+udev uaccess rule for 05c6:900e it would also make crash recovery automatic.
+Untested candidates if the syndrome does not settle it: GPI rings/buffers below 4 GiB
+(kmem_alloc_contig max_pnum; Linux keeps gpi_dma1 IOVAs in 1-2 MiB), CONFIG0-only TX doorbell.
+
 **BOOT g10 (2026-12-04 20:04:28, 1009 + IOVDD, RAM only, automated): CRASHDUMP at the TX doorbell again
 (observed, live log backup/ios-boot-g10-20261204.log).** SN3 vote fine: cmd-db SN3 addr=0x50018,
 TCS0 data 0x60004001 done=1 cmd-status 0x10101. Everything else as g9. So not (only) the bus vote.
