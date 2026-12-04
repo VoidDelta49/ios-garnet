@@ -1,10 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**AFTER g5 (17:15-17:20): phone booted to OrangeFox and hung at its splash on every reboot (observed).**
+Cause: slot A (Android) was marked UNBOOTABLE (bootctl is-slot-bootable 0 -> 70) and ABL fell back
+to slot B (old corrupt 20261118 system, recovery_b = OrangeFox), plus misc held a BCB
+"boot-recovery"/"recovery\n" (written by recovery, not cleared by the `adb reboot` from the RAM-booted
+OrangeFox). [guess] g5's crash + the RAM recovery boots used up slot A's tries. recovery_a/_b both =
+OrangeFox sha cbc95a4a... (not the RAM-booted file e7686451..., so it did not install itself).
+Fix with the user's OK, from OrangeFox's adb: backup/misc-20261204/misc-first1M.bin first, then
+`bootctl set-active-boot-slot 0` (A bootable again), zero misc bytes 0..2047 (only bytes 1-73 had
+changed), `adb reboot` -> **Android on slot a, boot_completed=1, crDroid 17.0 20261120.**
+RULES from this: do NOT `fastboot boot` OrangeFox again (its guide says never); read the iosroot
+log ring from Android (root) instead. After any crash, check `bootctl is-slot-bootable 0` and misc.
+
 **BOOT g5 (2026-12-04 17:08:22, 1004 kernel, RAM only): CRASHDUMP.** User: screen gray -> off ->
 crashdump (05c6:900e). Live log (backup/ios-boot-g5-20261204.log) ends at "SWEET TOUCH: gcc vote ...
 clk-idx=0 ok=1" (not even g4's next "se3 fw=" line: the last ~1-2 s never left). UFS ring pulled from
-OrangeFox (`fastboot boot` of ~/Downloads/OrangeFox-R12.0_1-garnet/recovery.img works from RAM: ABL
-says "Status read failed" but it boots, adb is root; then tools/sweet-log-pull.sh) ->
+OrangeFox (`fastboot boot` of ~/Downloads/OrangeFox-R12.0_1-garnet/recovery.img - DON'T repeat, see
+above; adb root; then tools/sweet-log-pull.sh) ->
 backup/ios-ring-g5-20261204.txt: flush #36 ends even earlier (before the touch start). [guess]
 Gunyah owns the apps SMMU on this SoC: 1004's SMMU reads at 0x15000000 are suspect #1, the first GPI
 register access #2. **Patch 1005** (xnu/patches/1005-garnet-touch-gpi-safe-steps.patch): SMMU never
