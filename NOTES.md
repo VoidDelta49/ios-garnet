@@ -1,5 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Patch 1007 (touch end to end), commit 5345ea1, CI run 47320824466 (building).** From Android
+(rooted, read only) this session: touch node spi@a8c000/n16-touch@0 "focaltech,n16-3683g-spi",
+spi-max-frequency 12 MHz, mode 0, display-coords 19520x43392 (1/16 px), irq GPIO98 falling
+(fts irq flag 0x2002), reset GPIO96; fts_ts reads chip id 0x5672, "Device ID:0x56", FW 37, module
+008d (TianMa). IOVDD = regulator-fixed soc/touch_vddio (phandle 0x4ec, 1.8 V, enable-active-high,
+regulator-boot-on, gpio <&pm6150l_gpios(0x4bf, pinctrl@c000 under pm6150l@4) 3 0> = 0xc200),
+state enabled in Android; Android's fts driver itself gets dummy vci/vddio. GPI node: iommus
+<apps_smmu 0x416 0>, dma-coherent, memory-region = qup_iommu_region1 (iommu-addresses: Linux keeps
+gpi_dma1's IOVAs in 1-2 MiB; irrelevant with an identity CB). Reference FT driver for checks:
+GrapheneOS/kernel_pixel private/google-modules/touch/focaltech/ft3683u (SPI read = ours exactly).
+1007: sweettouchsmmu=2 default (identity CB for 0x416, scans capped at 120 SMRs / 78 CBs), RX TRE
+without IEOT (Linux), report parser = every finger listed each report (old code left stuck
+fingers), types 2 and 0 decoded, TLMM edge latch on GPIO98 (raw status, no interrupt), 200 ms
+forced read / 500 ms release while fingers are down and silent. Plan: g8 = 1007 + sweettouchiovdd=1
+(PMIC write, ask the user). Watch for: "smmu gpi1 identity CB.. -> OK", "gpi: first transfer OK",
+"IOVDD on", "FT probe 0: id(a3)=0x56", "irq98 edge latch", "down id=".
+
 **BOOT g7 (2026-12-04 18:38:59, 1006, RAM only): CRASHDUMP at the first GPI transfer (observed).**
 Slot A checked before and after: unbootable no, successful yes, retry 6. Live UDP log empty (the
 crash came before the sudo for sweet-usbnet was typed); steps from the iosroot ring
