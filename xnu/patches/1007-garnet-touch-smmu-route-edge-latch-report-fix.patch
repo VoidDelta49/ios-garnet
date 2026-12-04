@@ -1,0 +1,373 @@
+garnet: touch end to end. Boot g7 (1006) proved the GPI side: INTSET=1 stuck, EV ALLOCATE, CH ALLOCATE
+and CH START all completed ("GPII 1 started"), then crashdump right at "step: first GPI transfer" =
+the engine's first memory fetch. Android (same phone, rooted, read only): arm-smmu 15000000 is
+SMMUv2 stage 1, 126 SMRs / 77 CBs, qcom,skip-init, num-smr-override 120, num-context-banks-override
+78, and "preserved 1 qcom,handoff-smrs boot mapping" (id 0x800 mask 0x402). So at handoff GPI's
+stream 0x416 matches no SMR and faults [guess, strong]. Linux (HLOS) programs this SMMU itself.
+- SMMU: sweettouchsmmu defaults to 2: before any GPI command, stream 0x416 gets an SMR and an
+  identity context bank (CBAR S1_TRANS_S2_BYPASS, SCTLR 0 = Linux arm-smmu-qcom's bypass quirk; a
+  bypass S2CR is a fault on these SMMUs, see topaz-0123). SMR/CB scans stop at the HLOS overrides
+  (120 / 78). sweettouchsmmu=0 restores 1006's behaviour.
+- GPI transfer completion as Linux's gpi_create_spi_tre(): IEOT on the TX DMA TRE only; done =
+  TX XFER_COMPLETE (or an RX event) + the RX ring's read pointer at its write pointer. Logs the
+  first transfer.
+- FT3683G reports, checked against the Pixel ft3683u driver (fts_read_parse_touchdata(),
+  fts_input_report_b(); GPL, read not copied): a report lists every finger, unlisted fingers are
+  released (1006 kept them down = stuck touches); flag 0/2 = on, 1 = up; protocol v2 (type 2,
+  8-byte points, 1/16 px) and the default protocol (type 0, 6-byte points, px) both decoded.
+- IRQ: Android/Pixel use a falling edge. GPIO98's TLMM raw status latches the edge (detection 2,
+  polarity 1, INTR_ENABLE 0 = never an interrupt); the poll reads on level low OR a latched edge.
+  Fingers down and silent: one forced read at 200 ms, release all at 500 ms (FTS point report check).
+- Stats line adds irq level/edge counts, forced reads, stale releases, GPI failures.
+IOVDD (PM6150L GPIO3, Android's regulator-fixed "touch_vddio", gpio <&pm6150l_gpios 3>, 1.8 V,
+regulator-boot-on = Linux drives it high itself) is still switched only with sweettouchiovdd=1.
+Checked: compiles with CI's exact flags (no errors, same warning classes as 1006). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index 48c93c3..f92b819 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -165,6 +165,7 @@ static struct {
+ 	uint32_t active;
+ 	int x[GB_MAX_TOUCH], y[GB_MAX_TOUCH];
+ 	unsigned frames, errs, bad_sum, downs, ups, resets;
++	unsigned irq_lvl, irq_edge, forced, stale_rel;  /* garnet-1007 */
+ 	uint64_t last_event;
+ 	/* RPMh register layout (v2.7 or v3.0) */
+ 	uint32_t r_wait, r_control, r_status, r_enable, r_msgid, r_addr, r_data, r_cmdst, r_cmd;
+@@ -612,7 +613,7 @@ kt_clocks(void)
+  *    (chain+link), DMA(IEOT); completion = XFER_COMPLETE events for both chids.
+  * The apps SMMU route for GPI's stream 0x416 is checked first (read only); an
+  * identity context bank is added only if the stream would fault and
+- * sweettouchsmmu is not 0. Caches are cleaned/invalidated around every access.
++ * sweettouchsmmu=2 (the default since 1007). Caches are cleaned/invalidated around every access.
+  */
+ #define GPI1_PA          0x00a00000u
+ #define GPI1_SIZE        0x00060000u
+@@ -688,6 +689,13 @@ kt_clocks(void)
+ #define SMMU_APPS_SIZE   0x00100000u
+ #define SMMU_SID_GPI1    0x416u          /* gpi_dma1 iommus */
+ #define SMMU_SID_UFS     0x020u          /* ufshc iommus (works with physical addresses) */
++/*
++ * garnet-1007: Android's FDT limits HLOS to qcom,num-smr-override 120 and
++ * qcom,num-context-banks-override 78 (ID0/ID1 say more; the rest are not ours):
++ * never read or write past them.
++ */
++#define SMMU_NSMR_HLOS   120u
++#define SMMU_NCB_HLOS    78u
+ 
+ static void
+ kt_step(const char *what)
+@@ -702,7 +710,8 @@ static struct {
+ 	unsigned n;                     /* GPII in use */
+ 	uint32_t txw, rxw, evr, evw;    /* ring offsets */
+ 	unsigned fails, logged;
+-	int smmu;                       /* sweettouchsmmu: 0 off (default), 1 read, 2 read + fix */
++	bool first_ok;
++	int smmu;                       /* sweettouchsmmu: 0 off, 1 read, 2 read + fix (default) */
+ } kg;
+ 
+ static inline uint32_t
+@@ -751,6 +760,8 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 	}
+ 	uint32_t cr0 = kt_rd(s, 0x0), id0 = kt_rd(s, 0x20), id1 = kt_rd(s, 0x24);
+ 	uint32_t nsmr = id0 & 0xffu, ncb = id1 & 0xffu;
++	nsmr = nsmr > SMMU_NSMR_HLOS ? SMMU_NSMR_HLOS : nsmr;
++	ncb = ncb > SMMU_NCB_HLOS ? SMMU_NCB_HLOS : ncb;
+ 	uint32_t psize = (id1 & (1u << 31)) ? 0x10000u : 0x1000u, npage = 1u << (((id1 >> 28) & 7u) + 1u);
+ 	int route = -2, slot = -1, freeslot = -1;
+ 	uint32_t smr = 0, s2cr = 0, sctlr = 0;
+@@ -787,7 +798,11 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 	if (route != 0 || !fix) {
+ 		return route;
+ 	}
+-	/* Identity context bank (SCTLR.M=0) for this stream, as TopazModem does for WLAN. */
++	/*
++	 * Identity context bank (SCTLR.M=0) for this stream: Linux arm-smmu-qcom's bypass quirk
++	 * (CBAR S1_TRANS_S2_BYPASS, SCTLR 0) and TopazModem's WLAN route; this SMMU turns a
++	 * bypass S2CR into a fault, so a context bank with translation off stands in.
++	 */
+ 	uint64_t used = 0;
+ 	for (uint32_t i = 0; i < nsmr && i < 128u; ++i) {
+ 		uint32_t r = kt_rd(s, 0x800u + 4u * i), c = kt_rd(s, 0xc00u + 4u * i);
+@@ -796,7 +811,7 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 		}
+ 	}
+ 	int cb = -1;
+-	for (uint32_t i = 4; i < ncb && i < 64u; ++i) {         /* clear of cb0..3 */
++	for (uint32_t i = 4; i < ncb && i < 64u; ++i) {         /* clear of cb0..3; ncb <= 78 */
+ 		if (!(used & (1ull << i))) {
+ 			cb = (int)i;
+ 			break;
+@@ -818,8 +833,8 @@ kt_smmu_route(uint32_t sid, const char *name, bool fix)
+ 	kt_wr(cbp, 0x38, 0);                    /* MAIR */
+ 	kt_wr(cbp, 0x3c, 0);
+ 	kt_wr(gr1, 0x800u + 4u * (uint32_t)cb, 1u);             /* CBA2R: VA64 */
+-	kt_wr(gr1, 4u * (uint32_t)cb, 0x0001f000u);             /* CBAR: S1 + S2 fault, WB attrs */
+-	kt_wr(cbp, 0x0, 0x000000e0u);           /* SCTLR: CFCFG|CFIE|CFRE, M=0 */
++	kt_wr(gr1, 4u * (uint32_t)cb, 0x0001f000u);             /* CBAR: S1_TRANS_S2_BYPASS, WB attrs */
++	kt_wr(cbp, 0x0, 0);                     /* SCTLR: M=0, as Linux's bypass CB */
+ 	kt_wr(s, 0xc00u + 4u * (uint32_t)slot, (uint32_t)cb);  /* S2CR: translate via this CB */
+ 	kt_wr(s, 0x800u + 4u * (uint32_t)slot, (1u << 31) | sid);
+ 	kt_wr(s, 0x70, 0);                      /* sTLBGSYNC */
+@@ -887,9 +902,13 @@ gpi_init(void)
+ 	}
+ 	unsigned n = kg.n = (unsigned)pick;
+ 	if (kg.smmu) {
+-		/* g5: crashdump right after the clocks; the apps SMMU (Gunyah's on this SoC) is the
+-		 * first suspect, so it is only touched on request (sweettouchsmmu=1 read, 2 fix). */
+-		kt_step("apps SMMU read (sweettouchsmmu)");
++		/*
++		 * g7: crashdump at the first transfer = the GPI's first memory fetch. At handoff the
++		 * apps SMMU has one SMR (Android: "preserved 1 qcom,handoff-smrs", id 0x800), so
++		 * stream 0x416 is unmatched and faults. Default since 1007: give it an identity
++		 * context bank (sweettouchsmmu=2; 1 = read only; 0 = leave the SMMU alone).
++		 */
++		kt_step("apps SMMU route for GPI stream 0x416 (read, then identity CB)");
+ 		int r = kt_smmu_route(SMMU_SID_UFS, "ufs", false);     /* comparison only */
+ 		(void)r;
+ 		r = kt_smmu_route(SMMU_SID_GPI1, "gpi1", kg.smmu >= 2);
+@@ -898,7 +917,7 @@ gpi_init(void)
+ 			return false;
+ 		}
+ 	} else {
+-		printf("SWEET TOUCH: gpi: apps SMMU not touched (sweettouchsmmu=0); assuming GPI DMA passes physical addresses, as UFS does\n");
++		printf("SWEET TOUCH: gpi: apps SMMU not touched (sweettouchsmmu=0); the first transfer will fault if stream %#x has no route\n", SMMU_SID_GPI1);
+ 	}
+ 	if (kmem_alloc_contig(kernel_map, &kg.va, GD_SIZE, PAGE_MASK, 0, 0,
+ 	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+@@ -1055,8 +1074,11 @@ gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ 	bcopy(tx, (void *)(kg.va + GD_TXB), len);
+ 	bzero((void *)(kg.va + GD_RXB), len);
+ 	gd_inval(GD_TXB, GD_BUF_MAX * 2u);     /* clean + invalidate both buffers */
+-	/* RX first: one DMA TRE */
+-	gpi_tre(GD_RXR, &kg.rxw, lo + GD_RXB, hi, len, TRE_TYPE(TRE_DMA) | TRE_IEOT);
++	/*
++	 * RX first: one DMA TRE. As Linux's gpi_create_spi_tre(): IEOT only on the TX side; the
++	 * TX completion ends the duplex transfer, the RX ring's read pointer confirms the data.
++	 */
++	gpi_tre(GD_RXR, &kg.rxw, lo + GD_RXB, hi, len, TRE_TYPE(TRE_DMA));
+ 	gw(G_CH_DB(n, 1), lo + GD_RXR + kg.rxw);
+ 	/* TX: CONFIG0 (8-bit words, packing, mode 0, clock), GO full duplex on CS0, DMA */
+ 	gpi_tre(GD_TXR, &kg.txw, (8u - 4u) | (1u << 24) | (1u << 25), 0,
+@@ -1066,18 +1088,20 @@ gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ 	gw(G_CH_DB(n, 0), lo + GD_TXR + kg.txw);
+ 	unsigned done = 0;
+ 	int err = 0;
++	uint32_t rx_end = lo + GD_RXR + kg.rxw;
+ 	for (unsigned spin = 0; spin < 50000u; ++spin) {        /* ~50 ms */
+ 		err = gpi_reap(&done);
+-		if (err || done == 3u) {
++		if (err) {
+ 			break;
+ 		}
+-		/* TX done and the RX ring consumed: accept without an RX event */
+-		if ((done & 1u) && gr(G_CH_CNTXT(n, 1) + CX_RP_LO) == lo + GD_RXR + kg.rxw && spin > 2000u) {
+-			done |= 2u;
++		/* TX complete (or an RX event) and the RX ring consumed: the data is in */
++		if ((done & 1u) && (done & 2u || gr(G_CH_CNTXT(n, 1) + CX_RP_LO) == rx_end)) {
++			done = 3u;
+ 			break;
+ 		}
+ 		delay(1);
+ 	}
++
+ 	if (done != 3u || err) {
+ 		kg.fails++;
+ 		if (kg.logged < 16) {
+@@ -1093,6 +1117,11 @@ gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ 	}
+ 	gd_inval(GD_RXB, len);
+ 	bcopy((const void *)(kg.va + GD_RXB), rx, len);
++	if (!kg.first_ok) {
++		kg.first_ok = true;
++		printf("SWEET TOUCH: gpi: first transfer OK (len %u, rx %02x %02x %02x %02x)\n", len,
++		    rx[0], rx[1], rx[2], len > 3 ? rx[3] : 0);
++	}
+ 	return 0;
+ }
+ 
+@@ -1758,14 +1787,52 @@ ft_probe(void)
+ 	return ENODEV;
+ }
+ 
++/*
++ * garnet-1007: the IC signals a report with a falling EDGE on GPIO98 (Android and the Pixel
++ * ft3683u driver: IRQF_TRIGGER_FALLING), possibly a short pulse that an 8 ms level poll
++ * misses. The TLMM latches it instead: INTR_CFG raw status on, falling-edge detection
++ * (pinctrl-msm msm_gpio_irq_set_type: detection 2, polarity 1), INTR_ENABLE left 0 so no
++ * interrupt is ever raised; INTR_STATUS bit 0 is read and cleared (write 0) by the poll.
++ */
++#define KT_PIN_INTR_CFG(n)   (0x1000u * (n) + 8u)
++#define KT_PIN_INTR_STATUS(n) (0x1000u * (n) + 0xcu)
++
++static void
++ft_edge_latch_init(void)
++{
++	uint32_t was = kt_rd(kt.tlmm, KT_PIN_INTR_CFG(FT_PIN_IRQ));
++	uint32_t v = (was & ~0x1fu) | (1u << 4) | (2u << 2) | (1u << 1);       /* enable bit 0 = 0 */
++	kt_wr(kt.tlmm, KT_PIN_INTR_CFG(FT_PIN_IRQ), v);
++	kt_wr(kt.tlmm, KT_PIN_INTR_STATUS(FT_PIN_IRQ), 0);
++	printf("SWEET TOUCH: irq98 edge latch: intr-cfg %#x -> %#x, status %#x\n", was,
++	    kt_rd(kt.tlmm, KT_PIN_INTR_CFG(FT_PIN_IRQ)), kt_rd(kt.tlmm, KT_PIN_INTR_STATUS(FT_PIN_IRQ)));
++}
++
++/*
++ * One report lists every finger on the panel (Pixel ft3683u fts_input_report_b(): a finger
++ * not listed is released; flag 0 down / 2 contact = on, 1 up). Byte 1 = event type << 4 |
++ * count. Type 2 (protocol v2): 8-byte points at 4 + 8 i, 1/16 pixel. Type 0 (default):
++ * 6-byte points at 3 + 6 i in pixels, id 0xf ends the list. force: read without an IRQ.
++ */
+ static int
+-ft_poll(void)
++ft_poll(bool force)
+ {
+ 	uint8_t b[FT_REPORT_LEN], st = 0;
+-	/* Only read when the IC pulls its IRQ line low: a report is waiting. */
+-	if (kt_rd(kt.tlmm, KT_PIN_IO(FT_PIN_IRQ)) & 1u) {
++	bool lvl = !(kt_rd(kt.tlmm, KT_PIN_IO(FT_PIN_IRQ)) & 1u);
++	bool edge = (kt_rd(kt.tlmm, KT_PIN_INTR_STATUS(FT_PIN_IRQ)) & 1u) != 0;
++	if (edge) {
++		kt_wr(kt.tlmm, KT_PIN_INTR_STATUS(FT_PIN_IRQ), 0);     /* before the read: keep the next edge */
++		kt.irq_edge++;
++	}
++	if (lvl) {
++		kt.irq_lvl++;
++	}
++	if (!lvl && !edge && !force) {
+ 		return 0;
+ 	}
++	if (force) {
++		kt.forced++;
++	}
+ 	int err = ft_read(0x01u, b, FT_REPORT_LEN, &st);
+ 	if (err) {
+ 		if (err == EBADMSG) {
+@@ -1778,41 +1845,53 @@ ft_poll(void)
+ 		return 0;       /* IC restarting */
+ 	}
+ 	unsigned type = b[1] >> 4, n = b[1] & 0x0fu;
+-	if (type != 2u) {
++	int x[FT_MAX_TOUCH] = {0}, y[FT_MAX_TOUCH] = {0};
++	uint32_t mask = 0;
++	if (kt.logleft && kt.frames <= 3u) {
++		kt.logleft--;
++		printf("SWEET TOUCH: FT report %u: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++		    kt.frames, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]);
++	}
++	if (type == 2u) {
++		if (n == 0 || n > FT_MAX_TOUCH) {
++			return 0;       /* no event (the reference ignores it) */
++		}
++		for (unsigned i = 0; i < n; ++i) {
++			const uint8_t *p = b + 4u + 8u * i;
++			unsigned id = p[2] >> 4, flag = p[0] >> 6;
++			if (id >= FT_MAX_TOUCH || (flag != 0u && flag != 2u)) {
++				continue;
++			}
++			unsigned hx = ((p[0] & 0x0fu) << 12) | ((unsigned)p[1] << 4) | (p[4] >> 4);
++			unsigned hy = ((p[2] & 0x0fu) << 12) | ((unsigned)p[3] << 4) | (p[4] & 0x0fu);
++			x[id] = (int)(hx / 16u);
++			y[id] = (int)(hy / 16u);
++			mask |= 1u << id;
++		}
++	} else if (type == 0u) {
++		for (unsigned i = 0; n && i < FT_MAX_TOUCH; ++i) {      /* count 0 = no finger */
++			const uint8_t *p = b + 3u + 6u * i;
++			unsigned id = p[2] >> 4, flag = p[0] >> 6;
++			if (id >= FT_MAX_TOUCH) {
++				break;
++			}
++			if (flag != 0u && flag != 2u) {
++				continue;
++			}
++			x[id] = (int)(((p[0] & 0x0fu) << 8) | p[1]);
++			y[id] = (int)(((p[2] & 0x0fu) << 8) | p[3]);
++			mask |= 1u << id;
++		}
++	} else {
+ 		if (kt.logleft) {
+ 			kt.logleft--;
+-			printf("SWEET TOUCH: FT event type %u n=%u (only protocol v2 is decoded)\n", type, n);
++			printf("SWEET TOUCH: FT event type %u n=%u not decoded\n", type, n);
+ 		}
+ 		return 0;
+ 	}
+-	if (n > FT_MAX_TOUCH) {
+-		return EIO;
+-	}
+-	int x[FT_MAX_TOUCH] = {0}, y[FT_MAX_TOUCH] = {0};
+-	uint32_t mask = kt.active;
+-	for (unsigned i = 0; i < n; ++i) {
+-		const uint8_t *p = b + 4u + 8u * i;
+-		unsigned id = p[2] >> 4, flag = p[0] >> 6;
+-		if (id >= FT_MAX_TOUCH) {
+-			continue;
+-		}
+-		if (flag == 1u) {
+-			mask &= ~(1u << id);
+-			continue;
+-		}
+-		unsigned hx = ((p[0] & 0x0fu) << 12) | ((unsigned)p[1] << 4) | (p[4] >> 4);
+-		unsigned hy = ((p[2] & 0x0fu) << 12) | ((unsigned)p[3] << 4) | (p[4] & 0x0fu);
+-		int px = (int)(hx / 16u), py = (int)(hy / 16u);
+-		x[id] = px > FT_W - 1 ? FT_W - 1 : px;
+-		y[id] = py > FT_H - 1 ? FT_H - 1 : py;
+-		mask |= 1u << id;
+-	}
+-	/* fingers still down but not listed keep their last position */
+ 	for (unsigned id = 0; id < FT_MAX_TOUCH; ++id) {
+-		if ((mask & (1u << id)) && x[id] == 0 && y[id] == 0) {
+-			x[id] = kt.x[id];
+-			y[id] = kt.y[id];
+-		}
++		x[id] = x[id] > FT_W - 1 ? FT_W - 1 : x[id];
++		y[id] = y[id] > FT_H - 1 ? FT_H - 1 : y[id];
+ 	}
+ 	kt_report(mask, x, y);
+ 	kt.last_event = mach_absolute_time();
+@@ -1856,10 +1935,21 @@ ft_run(void)
+ 	if (err) {
+ 		return;
+ 	}
+-	printf("SWEET TOUCH: polling IRQ GPIO98 every 8 ms, %ux%u\n", FT_W, FT_H);
++	ft_edge_latch_init();
++	printf("SWEET TOUCH: polling IRQ GPIO98 (level + latched edge) every 8 ms, %dx%d\n", FT_W, FT_H);
+ 	unsigned errors = 0, polls = 0;
++	uint64_t t_force, t_release;
++	/* fingers down and silent: read once at 200 ms, release all at 500 ms (FTS point report check) */
++	nanoseconds_to_absolutetime(200ull * NSEC_PER_MSEC, &t_force);
++	nanoseconds_to_absolutetime(500ull * NSEC_PER_MSEC, &t_release);
+ 	while (!kt.dead) {
+-		int e = ft_poll();
++		uint64_t quiet = mach_absolute_time() - kt.last_event;
++		bool force = kt.active && quiet > t_force && (polls % 8u) == 0;
++		if (kt.active && quiet > t_release) {
++			kt.stale_rel++;
++			kt_report(0, kt.x, kt.y);
++		}
++		int e = ft_poll(force);
+ 		if (e) {
+ 			kt.errs++;
+ 			if ((errors++ % 100u) == 0) {
+@@ -1872,8 +1962,9 @@ ft_run(void)
+ 			errors = 0;
+ 		}
+ 		if (++polls % 7500u == 0) {
+-			printf("SWEET TOUCH: stats frames=%u downs=%u ups=%u errs=%u bad-crc=%u\n",
+-			    kt.frames, kt.downs, kt.ups, kt.errs, kt.bad_sum);
++			printf("SWEET TOUCH: stats frames=%u downs=%u ups=%u errs=%u bad-crc=%u irq lvl=%u edge=%u forced=%u stale-up=%u gpi-fails=%u\n",
++			    kt.frames, kt.downs, kt.ups, kt.errs, kt.bad_sum, kt.irq_lvl, kt.irq_edge, kt.forced,
++			    kt.stale_rel, kg.fails);
+ 		}
+ 		kt_wait(8);
+ 	}
+@@ -1990,7 +2081,7 @@ kunzite_touch_init(void)
+ 	(void)PE_parse_boot_argn("sweettouchdiv", &div, sizeof(div));
+ 	(void)PE_parse_boot_argn("sweettouchlog", &logn, sizeof(logn));
+ 	(void)PE_parse_boot_argn("sweettouchstale", &stale_ms, sizeof(stale_ms));
+-	int iovdd = 0, smmu = 0;
++	int iovdd = 0, smmu = 2;        /* garnet-1007: SMMU route on by default */
+ 	(void)PE_parse_boot_argn("sweettouchiovdd", &iovdd, sizeof(iovdd));
+ 	(void)PE_parse_boot_argn("sweettouchsmmu", &smmu, sizeof(smmu));
+ 	kt.iovdd = iovdd == 1;
