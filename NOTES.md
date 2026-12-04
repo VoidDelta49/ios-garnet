@@ -70,6 +70,33 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 
 (check/backup/dump and the profile update above are done; commit fb27f6b.)
 
+**2026-12-04 (user away, phone untouched; Android data must stay):**
+- **Carve rehearsed offline on this phone's real LUN 0 GPT** (sparse shadow from
+  backup/full-20261203-210916/sda-{front,back}.bin, 0x76A0800 x 4096 B): `gpt.py carve --size 64G` ->
+  userdata 3209728..107611903 (398.26 GiB) + iosroot 107611904..124389370 (64.00 GiB); `gpt.py remove`
+  -> primary and backup GPT regions byte-identical to the original (sha256 02311f8d / 641565a4).
+- **Touch facts (observed):** Android fts_ts on spi1.0 (node n16-touch@0 under spi@a8c000 = QUP1 SE3,
+  SAME SE as kunzite), compatible lists goodix,gt9916S AND focaltech,n16-3683g-spi (other garnets may
+  carry Goodix; THIS unit: FocalTech, "TP Ready, Device ID:0x56"). SPI pins GPIO10-13 qup1_se3_l0-l3
+  as kunzite; IRQ GPIO98 (/proc/interrupts msmgpio 98 fts_ts), reset GPIO96, active = pull-up 8 mA;
+  spi-max-frequency 12 MHz. AVDD = L9E 3.224 V (rpmh "ldoe9"; other user: sdhc_2 vdd), IOVDD =
+  regulator-fixed touch_vddio enabled by PM6150L (SID 4) GPIO3 (pinctrl@c000 -> regs 0xc200).
+  Protocol (vendor GPL driver, research/ft3683g/ from LinkBoi00/android_kernel_xiaomi_garnet_dnm
+  lineage-21, read not copied): SPI v2 read = reg, 0xa0, len16, 3 dummy, data, CRC-16/MCRF4XX;
+  report reg 0x01 84 bytes protocol v2, 1/16-px coords (Android P0(8991,19709) -> px 561,1231).
+  Xiaomi's own garnet-t-oss branch only has the I2C FocalTech driver.
+- **Patch 1003** (`1003-garnet-ft3683g-touch-probe.patch`, NOT built/booted): sweettouch=2 = garnet
+  FT3683G stage 1 in kunzite_touch.c: rail/pin dumps, L9E RPMh vote, reset, chip-id probe, IRQ-gated
+  8 ms poll -> SweetHIDTouch. IOVDD's PMIC GPIO is only read (switching it = stage 2, a PMIC write).
+  Host checks: whole file `clang -fsyntax-only -Wall -Wextra -Wshadow` clean with stub headers; CRC
+  check value 0x6f91 OK. `tools/check-patch-series.sh` (dxb 66390652): all our patches apply (249
+  applied; only the 4 expected dxb skips; the 0019/0026 stage scripts fail locally only).
+- **Root image prerequisites:** IPSW iPhone10,3 16.7.16 20H392 (signed, 5.75 GiB, updates.cdn-apple.com)
+  NOT downloaded (needs the user's OK); apfs-fuse + hfsprogs missing (AUR, sudo); 146 GB free.
+- **docs/garnet-wipe-day.md**: the backup + carve + flash runbook with the first full-iOS cmdline.
+- Waiting on the user: fork for CI (1002+1003 kernel), OK to download the IPSW, sudo for tools,
+  phone time for: RAM boot with sweetusb=2 live log + key test + 1003 touch probe + HOLD exit test.
+
 **Kernel boot g2 (2026-12-03 21:39:36): USERSPACE PID 1 RUNS ON GARNET (user's photo, observed).**
 `Added memory device md0/rmd0` -> `BSD root: md0, major 1, minor 0` -> load_init_program
 (/usr/appleinternal/sbin/launchd.development absent, then /sbin/launchd) -> `*** SWEET userspace:
