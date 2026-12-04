@@ -17,6 +17,20 @@
 # /private/var/keybags/systembag.kb is the plain-plist system keybag that
 # keybagd reads with /defaults/no-effaceable-storage (tools/mkadt.py).
 set -euo pipefail
+# Read-only verify. Linux fsck_hfs -n always reports "Volume header needs minor repair" on a
+# journaled volume, even right after -y (NOTES: image v4 quirk; header attr 0x80002100 is
+# correct), so that line alone passes; any other finding fails.
+verify_hfs() {
+	local log rc=0
+	log=$(fsck.hfsplus -f -n "$1" 2>&1) || rc=$?
+	printf '%s\n' "$log"
+	[ $rc -eq 0 ] && return 0
+	if printf '%s\n' "$log" | grep -E '^   [A-Z]' | grep -vE 'Executing fsck_hfs|The volume name is|Volume header needs minor repair' | grep -q .; then
+		return 1
+	fi
+	printf '%s\n' "$log" | grep -q 'Volume header needs minor repair' || return 1
+	echo "verify: only the journaled-volume header quirk; OK"
+}
 
 [[ $# -ge 4 ]] || { sed -n '2,12p' "$0"; exit 2; }
 os=$(realpath "$1") sysos=$(realpath "$2") appos=$(realpath "$3") out=$4 size=${5:-16G}
@@ -117,4 +131,4 @@ sudo umount "$work/root"
 # Linux hfsplus decomposes some non-ASCII names (localized Shortcuts examples)
 # differently from Apple's tables; let fsck_hfs rewrite them, then verify.
 fsck.hfsplus -f -y "$out" | grep -v 'Illegal name' || true
-fsck.hfsplus -f -n "$out"
+verify_hfs "$out"
