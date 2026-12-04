@@ -1,5 +1,23 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g10 (2026-12-04 20:04:28, 1009 + IOVDD, RAM only, automated): CRASHDUMP at the TX doorbell again
+(observed, live log backup/ios-boot-g10-20261204.log).** SN3 vote fine: cmd-db SN3 addr=0x50018,
+TCS0 data 0x60004001 done=1 cmd-status 0x10101. Everything else as g9. So not (only) the bus vote.
+Host side, no sudo: an IN-MEMORY NetworkManager profile `sweet-usbnet-tmp` (nmcli `save no`,
+match ethernet.mac-address 02:00:5E:77:EE:01, 192.168.7.1/24, ipv6 off, autoconnect) gives the
+phone's USB Ethernet its address automatically on every iOS boot (nmcli permissions: network-control
+yes). Delete with `nmcli con delete sweet-usbnet-tmp` (gone on NM restart anyway).
+**Root cause found (crDroid DT, crdroidandroid/android_kernel_xiaomi_garnet-devicetrees 17.0):**
+qcom/parrot-qupv3.dtsi qupv3_se9_spi@a8c000 dmas = <&gpi_dma1 0 3 1 64 2>; Xiaomi gpi.c
+gpi_of_dma_xlate(): (opt & 0x1e) >> 1 = static GPII no. + 1 -> GPII 0 (static-gpii-mask 0x1); all
+other SEs on gpi_dma1 use 0 (pool 0x3e). parrot-vm.dtsi: the trusted VM uses GPII 6 (mask 0x40),
+stream 0x418, for the same SE (TUI). garnet-sm7435.dtsi overrides se9: qcom,rt, mi_ts pins (MISO/CS
+6 mA, CLK 4 mA, MOSI ?, bias-disable; touch irq98/reset96 8 mA pull-up), n16-touch@0 interrupts
+98 IRQ_TYPE_LEVEL_LOW (fts uses falling edge 0x2008), focaltech,super-resolution-factors 16.
+No qcom,shared_se/la-vm -> no LOCK TREs. Xiaomi spi-msm-geni.c sets GO rx_len for duplex too.
+**Patch 1010** (adbf3a3, CI run 47332120990): GPII 0 (sweettouchgpii=N), GO rx_len = len. Image g11
+(+ IOVDD), booted automatically by the scratchpad script gauto.sh (RUN N STRING [build]).
+
 **BOOT g9 (2026-12-04 19:42:55, 1008 + IOVDD, RAM only): CRASHDUMP at the TX doorbell (observed, LIVE
 log backup/ios-boot-g9-20261204.log + ring backup/ios-ring-g9-20261204.txt).** Slot A healthy before
 and after. UFS CB2: cbar=0x1f000 cba2r=0x1 tcr=0 fsr=0x400. 0x416 joined it: SMR6 0x80000416 S2CR
