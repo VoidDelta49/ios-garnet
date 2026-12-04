@@ -1,0 +1,658 @@
+garnet: FT3683G touch stage 2 - drive QUP1 SE3 through GPI DMA. Boot g4 (1003) found garnet's SE3
+firmware GSI-only: `se3 fw=0x102 proto=1 if-disable=0x1` (FIFO_IF_DISABLE), so the FIFO path stops.
+The garnet FDT agrees: spi@a8c000 has dmas = <&gpi_dma1 ch 3 1 64 2> (SE 3, protocol SPI) and
+gpi_dma1 = qcom,gpi-dma@a00000 (ee offset 0x10000, gpii-mask 0x3e, iommus apps-smmu 0x416).
+- kt_se_init: with sweettouch=2 and FIFO disabled, put the SE in GPI mode (geni_se_init +
+  geni_se_select_gpi_mode: SE_IRQ_EN 0, DMA_MODE_EN 1, GSI_EVENT_EN |= 0xf) and start a GPII.
+- GPI (Linux drivers/dma/qcom/gpi.c, read not copied), polled, no GPI interrupts: first GPII of
+  0x3e with both channels and the event ring NOT_ALLOCATED; one 16 KiB contiguous page for the
+  event ring (256 x 16 B), TX/RX rings (64 x 16 B) and buffers; EV ALLOCATE + context, CH ALLOCATE
+  x2 + context + SCRATCH_0 (pair, SPI, SE 3) + QOS 1, CH START x2, command completion read from
+  CHSTATE. One kt_xfer = RX DMA TRE (IEOT) + TX CONFIG0 (8-bit, packing, mode 0, DFS index and
+  divider as before) + GO duplex CS0 (chain+link) + TX DMA TRE (IEOT); done on XFER_COMPLETE for
+  both channels (or TX done and the RX ring consumed). Caches cleaned/invalidated by hand.
+  40 failed transfers stop the driver.
+- Apps SMMU (0x15000000): GPI's stream 0x416 route is logged (and UFS's 0x20 for comparison:
+  UFS DMA already works with physical addresses). If 0x416 would fault, an identity context
+  bank (SCTLR.M=0, as TopazModem does for WLAN) is added; sweettouchsmmu=0 forbids that write.
+  A stream already translated by unknown tables stops the driver.
+- IOVDD (PM6150L GPIO3, g4: mode 0 = input, level low -> regulator off): opt-in
+  sweettouchiovdd=1 drives it high as Linux pinctrl-spmi-gpio does (DIG_OUT_SOURCE_CTL 0x80, then
+  MODE_CTL 0x01) through the PMIC arbiter v7 write channel (chnls 0xc500000 + 0x1000 * apid, only
+  an apps-owned APID). Default off: without it the PMIC is only read.
+- L9E: "spmi 2" on g4 = ENOENT, no apps APID for that PPID (the LDO belongs to RPMh); the RPMh vote
+  is unaffected.
+Checked: compiles with CI's exact flags (no errors, no new warning kinds). Not booted yet.
+
+diff --git a/bsd/dev/kunzite_touch.c b/bsd/dev/kunzite_touch.c
+index b1e6977..951f10d 100644
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -40,12 +40,16 @@
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++#include <vm/pmap.h>
++#include <vm/vm_kern.h>
++#include <arm/caches_internal.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ /* Mach MIG declaration is not included by BSD's exported thread.h. */
+ extern kern_return_t thread_terminate(thread_t);
+ extern void sweet_hid_touch(int finger, int down, int x, int y);
+ extern int sweet_spmi_peek(unsigned sid, unsigned addr, uint8_t *out);
++extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ void kunzite_touch_init(void);
+ 
+ #define KT_GCC_PA        0x00100000u
+@@ -152,6 +156,8 @@ static struct {
+ 	vm_offset_t gcc, tlmm, se, qup, rsc, db;
+ 	bool started, dead;
+ 	bool fts;               /* garnet-1003: sweettouch=2, FocalTech FT3683G */
++	bool gpi;               /* garnet-1004: SE3 driven through GPI DMA */
++	bool iovdd;             /* garnet-1004: sweettouchiovdd=1 may switch IOVDD on */
+ 	unsigned ft_noresp;
+ 	unsigned depth, div, logleft, stale_ms;
+ 	int clk_idx;
+@@ -589,6 +595,488 @@ kt_clocks(void)
+ 	return ok && kt.clk_idx >= 0;
+ }
+ 
++/*
++ * ---- garnet-1004: SE3 through GPI DMA (GSI) ----
++ *
++ * On garnet QUP1 SE3's firmware has FIFO_IF_DISABLE set (g4: if-disable=0x1): the
++ * SE takes commands only from the QUP's GPI DMA engine (FDT qcom,gpi-dma@a00000
++ * "gpi_dma1", ee offset 0x10000, gpii-mask 0x3e, client dmas <&gpi_dma1 ch 3 1 64 2>
++ * = SE 3, protocol 1 SPI). Linux reference (read, not copied): drivers/dma/qcom/gpi.c
++ * and spi-geni-qcom.c's setup_gsi_xfer(). Polled, no GPI interrupts:
++ *  - one free GPII from 0x3e (all of CH0, CH1 and the event ring NOT_ALLOCATED);
++ *  - event ring 256 x 16 B, TX/RX rings 64 x 16 B, each aligned to its length,
++ *    plus TX/RX buffers, in one physically contiguous page;
++ *  - EV ALLOCATE, context; CH ALLOCATE x2, context, SCRATCH_0 (pair, SPI, SE 3);
++ *    CH START x2; command completion = the context's CHSTATE field;
++ *  - one full-duplex transfer = RX: DMA(IEOT); TX: CONFIG0(chain), GO duplex
++ *    (chain+link), DMA(IEOT); completion = XFER_COMPLETE events for both chids.
++ * The apps SMMU route for GPI's stream 0x416 is checked first (read only); an
++ * identity context bank is added only if the stream would fault and
++ * sweettouchsmmu is not 0. Caches are cleaned/invalidated around every access.
++ */
++#define GPI1_PA          0x00a00000u
++#define GPI1_SIZE        0x00060000u
++#define GPI_EE_OFF       0x10000u        /* qcom,gpi-ee-offset: ee base = regs - 0x10000 */
++#define GPI_GPII_MASK    0x3eu
++#define GPI_MAX_GPII     12u
++#define GPI_SEID         3u
++#define GPI_PROTO_SPI    1u
++#define G_CH_CNTXT(n, k) (0x20000u + 0x4000u * (n) + 0x80u * (k) - GPI_EE_OFF)
++#define G_CH_QOS(n, k)   (0x2005cu + 0x4000u * (n) + 0x80u * (k) - GPI_EE_OFF)
++#define G_CH_SCR(n, k, i) (0x20060u + 0x4000u * (n) + 0x80u * (k) + 4u * (i) - GPI_EE_OFF)
++#define G_EV_CNTXT(n)    (0x21000u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_CH_DB(n, k)    (0x22000u + 0x4000u * (n) + 0x8u * (k) - GPI_EE_OFF)
++#define G_EV_DB(n)       (0x22100u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_CH_CMD(n)      (0x23008u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_EV_CMD(n)      (0x23010u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_TYPE_IRQ(n)    (0x23080u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_CH(n)      (0x23090u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_EV(n)      (0x23094u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_CH_CLR(n)  (0x230a0u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_SRC_EV_CLR(n)  (0x230a4u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_IEOB_CLR(n)    (0x230c0u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GLOB_STTS(n)   (0x23100u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GLOB_CLR(n)    (0x23110u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GPII_STTS(n)   (0x23118u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_GPII_CLR(n)    (0x23128u + 0x4000u * (n) - GPI_EE_OFF)
++#define G_ERROR_LOG(n)   (0x23200u + 0x4000u * (n) - GPI_EE_OFF)
++/* context words */
++#define CX_CONFIG        0x00u
++#define CX_LENGTH        0x04u
++#define CX_BASE_LO       0x08u
++#define CX_BASE_HI       0x0cu
++#define CX_RP_LO         0x10u
++#define CX_INT_MOD       0x20u
++#define CX_MSI_LO        0x28u
++#define CX_MSI_HI        0x2cu
++#define CX_RPU_LO        0x30u
++#define CX_RPU_HI        0x34u
++#define CX_STATE(v)      (((v) >> 20) & 0xfu)
++/* TREs */
++#define TRE_DMA          0x10u
++#define TRE_GO           0x20u
++#define TRE_CONFIG0      0x22u
++#define TRE_CHAIN        (1u << 0)
++#define TRE_IEOT         (1u << 9)
++#define TRE_LINK         (1u << 11)
++#define TRE_TYPE(t)      ((uint32_t)(t) << 16)
++#define EV_XFER_COMPLETE 0x22u
++#define EV_CODE_ERR      16u
++/* one 16 KiB page: event ring, TX ring, RX ring, TX buffer, RX buffer */
++#define GD_EV            0x0000u
++#define GD_EV_LEN        0x1000u         /* 256 x 16: CHAN_TRES << ev_factor 2 */
++#define GD_TXR           0x1000u
++#define GD_RXR           0x1400u
++#define GD_RING_LEN      0x400u          /* 64 x 16 */
++#define GD_TXB           0x2000u
++#define GD_RXB           0x3000u
++#define GD_BUF_MAX       0x1000u
++#define GD_SIZE          0x4000u
++
++#define SMMU_APPS_PA     0x15000000u     /* apps-smmu@15000000, qsmmu-v500 */
++#define SMMU_APPS_SIZE   0x00100000u
++#define SMMU_SID_GPI1    0x416u          /* gpi_dma1 iommus */
++#define SMMU_SID_UFS     0x020u          /* ufshc iommus (works with physical addresses) */
++
++static struct {
++	vm_offset_t regs, va;
++	uint64_t pa;
++	unsigned n;                     /* GPII in use */
++	uint32_t txw, rxw, evr, evw;    /* ring offsets */
++	unsigned fails, logged;
++	unsigned smmu;                  /* sweettouchsmmu */
++} kg;
++
++static inline uint32_t
++gr(uint32_t off)
++{
++	return kt_rd(kg.regs, off);
++}
++
++static inline void
++gw(uint32_t off, uint32_t v)
++{
++	kt_wr(kg.regs, off, v);
++}
++
++static void
++gd_clean(uint32_t off, uint32_t len)
++{
++	clean_dcache64((addr64_t)(kg.pa + off), len, TRUE);
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++static void
++gd_inval(uint32_t off, uint32_t len)
++{
++	flush_dcache64((addr64_t)(kg.pa + off), len, TRUE);
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++/* ---- apps SMMU route for a stream (read only unless fix and allowed) ---- */
++
++static bool
++kt_smr_match(uint32_t smr, uint32_t sid)
++{
++	uint32_t id = smr & 0xffffu, m = (smr >> 16) & 0x7fffu;
++	return ((id ^ sid) & ~m & 0x7fffu) == 0;
++}
++
++/* 1: DMA passes physical addresses; 0: it would fault; -1: unusable route. */
++static int
++kt_smmu_route(uint32_t sid, const char *name, bool fix)
++{
++	vm_offset_t s = ml_io_map(SMMU_APPS_PA, SMMU_APPS_SIZE);
++	if (!s) {
++		printf("SWEET TOUCH: smmu map failed\n");
++		return -1;
++	}
++	uint32_t cr0 = kt_rd(s, 0x0), id0 = kt_rd(s, 0x20), id1 = kt_rd(s, 0x24);
++	uint32_t nsmr = id0 & 0xffu, ncb = id1 & 0xffu;
++	uint32_t psize = (id1 & (1u << 31)) ? 0x10000u : 0x1000u, npage = 1u << (((id1 >> 28) & 7u) + 1u);
++	int route = -2, slot = -1, freeslot = -1;
++	uint32_t smr = 0, s2cr = 0, sctlr = 0;
++	for (uint32_t i = 0; i < nsmr && i < 128u; ++i) {
++		uint32_t r = kt_rd(s, 0x800u + 4u * i);
++		if (!(r >> 31)) {
++			if (freeslot < 0) {
++				freeslot = (int)i;
++			}
++			continue;
++		}
++		if (slot < 0 && kt_smr_match(r, sid)) {
++			slot = (int)i;
++			smr = r;
++			s2cr = kt_rd(s, 0xc00u + 4u * i);
++		}
++	}
++	if (slot >= 0) {
++		unsigned type = (s2cr >> 16) & 3u, cb = s2cr & 0xffu;
++		if (type == 1u) {
++			route = 1;                      /* bypass */
++		} else if (type == 0u && cb < ncb && (uint64_t)(npage + cb + 1u) * psize <= SMMU_APPS_SIZE) {
++			sctlr = kt_rd(s, npage * psize + cb * psize);   /* < SMMU_APPS_SIZE, checked above */
++			route = (sctlr & 1u) ? -1 : 1;  /* M=1: translated by tables we do not know */
++		} else {
++			route = 0;                      /* fault */
++		}
++	} else {
++		route = (cr0 & (1u << 10)) ? 0 : 1;     /* sCR0.USFCFG: unmatched streams fault/bypass */
++	}
++	printf("SWEET TOUCH: smmu %s sid %#x: sCR0=%#x ID0=%#x ID1=%#x smrs=%u cbs=%u page=%#x x%u slot=%d smr=%#x s2cr=%#x sctlr=%#x -> %s\n",
++	    name, sid, cr0, id0, id1, nsmr, ncb, psize, npage, slot, smr, s2cr, sctlr,
++	    route == 1 ? "passes physical addresses" : route == 0 ? "would fault" : "translated (unusable)");
++	if (route != 0 || !fix) {
++		return route;
++	}
++	/* Identity context bank (SCTLR.M=0) for this stream, as TopazModem does for WLAN. */
++	uint64_t used = 0;
++	for (uint32_t i = 0; i < nsmr && i < 128u; ++i) {
++		uint32_t r = kt_rd(s, 0x800u + 4u * i), c = kt_rd(s, 0xc00u + 4u * i);
++		if ((r >> 31) && ((c >> 16) & 3u) == 0u) {
++			used |= 1ull << (c & 0x3fu);
++		}
++	}
++	int cb = -1;
++	for (uint32_t i = 4; i < ncb && i < 64u; ++i) {         /* clear of cb0..3 */
++		if (!(used & (1ull << i))) {
++			cb = (int)i;
++			break;
++		}
++	}
++	if (slot < 0) {
++		slot = freeslot;
++	}
++	if (slot < 0 || cb < 0 || (uint64_t)(npage + (uint32_t)cb + 1u) * psize > SMMU_APPS_SIZE) {
++		printf("SWEET TOUCH: smmu: no free SMR/CB (slot %d cb %d)\n", slot, cb);
++		return 0;
++	}
++	vm_offset_t gr1 = s + psize, cbp = s + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize;
++	kt_wr(cbp, 0x58, 0xffffffffu);          /* FSR */
++	kt_wr(cbp, 0x20, 0);                    /* TTBR0 */
++	kt_wr(cbp, 0x24, 0);
++	kt_wr(cbp, 0x30, 0);                    /* TCR */
++	kt_wr(cbp, 0x10, 0);                    /* TCR2 */
++	kt_wr(cbp, 0x38, 0);                    /* MAIR */
++	kt_wr(cbp, 0x3c, 0);
++	kt_wr(gr1, 0x800u + 4u * (uint32_t)cb, 1u);             /* CBA2R: VA64 */
++	kt_wr(gr1, 4u * (uint32_t)cb, 0x0001f000u);             /* CBAR: S1 + S2 fault, WB attrs */
++	kt_wr(cbp, 0x0, 0x000000e0u);           /* SCTLR: CFCFG|CFIE|CFRE, M=0 */
++	kt_wr(s, 0xc00u + 4u * (uint32_t)slot, (uint32_t)cb);  /* S2CR: translate via this CB */
++	kt_wr(s, 0x800u + 4u * (uint32_t)slot, (1u << 31) | sid);
++	kt_wr(s, 0x70, 0);                      /* sTLBGSYNC */
++	for (unsigned i = 0; i < 100000u && (kt_rd(s, 0x74) & 1u); ++i) {
++		delay(1);
++	}
++	smr = kt_rd(s, 0x800u + 4u * (uint32_t)slot);
++	s2cr = kt_rd(s, 0xc00u + 4u * (uint32_t)slot);
++	bool ok = (smr >> 31) && kt_smr_match(smr, sid) && ((s2cr >> 16) & 3u) == 0u && (s2cr & 0xffu) == (uint32_t)cb;
++	printf("SWEET TOUCH: smmu %s identity CB%d SMR%d: smr=%#x s2cr=%#x sctlr=%#x -> %s\n", name, cb, slot,
++	    smr, s2cr, kt_rd(cbp, 0x0), ok ? "OK" : "NOT as written");
++	return ok ? 1 : 0;
++}
++
++/* ---- GPI engine ---- */
++
++/* Poll a context's CHSTATE after a command; clears the latched control IRQ bits. */
++static bool
++gpi_wait_state(uint32_t cntxt, unsigned want, uint32_t clr)
++{
++	for (unsigned i = 0; i < 2500u; ++i) {         /* 250 ms, as Linux's CMD_TIMEOUT_MS */
++		if (CX_STATE(gr(cntxt + CX_CONFIG)) == want) {
++			gw(clr, gr(clr - 0x10u));       /* SRC_*_CLR <- SRC_* (0x10 apart) */
++			return true;
++		}
++		delay(100);
++	}
++	return false;
++}
++
++static void
++gpi_dump(const char *why)
++{
++	unsigned n = kg.n;
++	printf("SWEET TOUCH: gpi %s: gpii %u ch0=%#x ch1=%#x ev=%#x type=%#x glob=%#x gpii-irq=%#x err=%#x rp tx=%#x rx=%#x ev=%#x\n",
++	    why, n, gr(G_CH_CNTXT(n, 0)), gr(G_CH_CNTXT(n, 1)), gr(G_EV_CNTXT(n)), gr(G_TYPE_IRQ(n)),
++	    gr(G_GLOB_STTS(n)), gr(G_GPII_STTS(n)), gr(G_ERROR_LOG(n)),
++	    gr(G_CH_CNTXT(n, 0) + CX_RP_LO), gr(G_CH_CNTXT(n, 1) + CX_RP_LO), gr(G_EV_CNTXT(n) + CX_RP_LO));
++}
++
++static bool
++gpi_init(void)
++{
++	kg.regs = ml_io_map(GPI1_PA, GPI1_SIZE);
++	if (!kg.regs) {
++		printf("SWEET TOUCH: gpi map failed\n");
++		return false;
++	}
++	int pick = -1;
++	for (unsigned n = 0; n < GPI_MAX_GPII; ++n) {
++		if (!(GPI_GPII_MASK & (1u << n))) {
++			continue;
++		}
++		uint32_t c0 = gr(G_CH_CNTXT(n, 0)), c1 = gr(G_CH_CNTXT(n, 1)), ev = gr(G_EV_CNTXT(n));
++		printf("SWEET TOUCH: gpii %u as found: ch0=%#x ch1=%#x ev=%#x scratch0 %#x/%#x\n", n, c0, c1, ev,
++		    gr(G_CH_SCR(n, 0, 0)), gr(G_CH_SCR(n, 1, 0)));
++		if (pick < 0 && CX_STATE(c0) == 0 && CX_STATE(c1) == 0 && CX_STATE(ev) == 0) {
++			pick = (int)n;
++		}
++	}
++	if (pick < 0) {
++		printf("SWEET TOUCH: gpi: no free GPII in %#x; stopping\n", GPI_GPII_MASK);
++		return false;
++	}
++	unsigned n = kg.n = (unsigned)pick;
++	int r = kt_smmu_route(SMMU_SID_UFS, "ufs", false);     /* comparison only */
++	(void)r;
++	r = kt_smmu_route(SMMU_SID_GPI1, "gpi1", kg.smmu != 0);
++	if (r != 1) {
++		printf("SWEET TOUCH: gpi: stream %#x has no physical route (%d); stopping\n", SMMU_SID_GPI1, r);
++		return false;
++	}
++	if (kmem_alloc_contig(kernel_map, &kg.va, GD_SIZE, PAGE_MASK, 0, 0,
++	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		printf("SWEET TOUCH: gpi: no contiguous memory\n");
++		return false;
++	}
++	ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)kg.va);
++	if (!pn) {
++		return false;
++	}
++	kg.pa = ptoa_64(pn);
++	gd_clean(0, GD_SIZE);
++	uint32_t hi = (uint32_t)(kg.pa >> 32), lo = (uint32_t)kg.pa;
++	/* interrupts stay masked: everything below is polled */
++	gw(G_GLOB_CLR(n), gr(G_GLOB_STTS(n)));
++	gw(G_GPII_CLR(n), gr(G_GPII_STTS(n)));
++	gw(G_ERROR_LOG(n), 0);
++
++	gw(G_EV_CMD(n), 0u << 24);                     /* EV ALLOCATE */
++	if (!gpi_wait_state(G_EV_CNTXT(n), 1, G_SRC_EV_CLR(n))) {
++		gpi_dump("EV ALLOCATE timeout");
++		return false;
++	}
++	uint32_t ev = G_EV_CNTXT(n);
++	gw(ev + CX_CONFIG, (16u << 24) | (1u << 16) | 2u);     /* el 16, IRQ type, GPI event */
++	gw(ev + CX_LENGTH, GD_EV_LEN);
++	gw(ev + CX_BASE_LO, lo + GD_EV);
++	gw(ev + CX_BASE_HI, hi);
++	gw(G_EV_DB(n) + 4u, hi);
++	gw(ev + CX_INT_MOD, 0);
++	gw(ev + CX_MSI_LO, 0);
++	gw(ev + CX_MSI_HI, 0);
++	gw(ev + CX_RPU_LO, 0);
++	gw(ev + CX_RPU_HI, 0);
++	kg.evr = 0;
++	kg.evw = GD_EV_LEN - 16u;
++	gw(G_EV_DB(n), lo + GD_EV + kg.evw);
++
++	for (unsigned k = 0; k < 2; ++k) {
++		uint32_t cx = G_CH_CNTXT(n, k), ring = k ? GD_RXR : GD_TXR;
++		gw(G_CH_CMD(n), (0u << 24) | k);       /* CH ALLOCATE */
++		if (!gpi_wait_state(cx, 1, G_SRC_CH_CLR(n))) {
++			gpi_dump("CH ALLOCATE timeout");
++			return false;
++		}
++		/* el 16, event ring 0, dir: ch0 TX = out (1), ch1 RX = in (0), proto GPI (2) */
++		gw(cx + CX_CONFIG, (16u << 24) | ((k ? 0u : 1u) << 3) | 2u);
++		gw(cx + CX_LENGTH, GD_RING_LEN);
++		gw(cx + CX_BASE_LO, lo + ring);
++		gw(cx + CX_BASE_HI, hi);
++		gw(G_CH_DB(n, k) + 4u, hi);
++		gw(G_CH_SCR(n, k, 0), ((k ? 0u : 1u) << 16) | (GPI_PROTO_SPI << 4) | GPI_SEID);
++		gw(G_CH_SCR(n, k, 1), 0);
++		gw(G_CH_SCR(n, k, 2), 0);
++		gw(G_CH_SCR(n, k, 3), 0);
++		gw(G_CH_QOS(n, k), 1);
++	}
++	for (unsigned k = 0; k < 2; ++k) {
++		gw(G_CH_CMD(n), (1u << 24) | k);       /* CH START */
++		if (!gpi_wait_state(G_CH_CNTXT(n, k), 2, G_SRC_CH_CLR(n))) {
++			gpi_dump("CH START timeout");
++			return false;
++		}
++	}
++	kg.txw = kg.rxw = 0;
++	gpi_dump("ready");
++	printf("SWEET TOUCH: gpi: GPII %u started, rings at %#llx, SPI clk src %d div %u\n", n,
++	    kg.pa, kt.clk_idx, kt.div);
++	return true;
++}
++
++static void
++gpi_tre(uint32_t ring, uint32_t *wp, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3)
++{
++	volatile uint32_t *t = (volatile uint32_t *)(kg.va + ring + *wp);
++	t[0] = d0;
++	t[1] = d1;
++	t[2] = d2;
++	t[3] = d3;
++	gd_clean(ring + *wp, 16);
++	*wp = (*wp + 16u) % GD_RING_LEN;
++}
++
++/* Reap events; sets bit chid in *done, returns EIO on an error completion. */
++static int
++gpi_reap(unsigned *done)
++{
++	uint32_t base = (uint32_t)kg.pa + GD_EV, n = kg.n;
++	uint32_t hw = gr(G_EV_CNTXT(n) + CX_RP_LO) - base;
++	int err = 0;
++	bool any = false;
++	while (hw < GD_EV_LEN && kg.evr != hw) {
++		gd_inval(GD_EV + kg.evr, 16);
++		volatile uint32_t *e = (volatile uint32_t *)(kg.va + GD_EV + kg.evr);
++		uint32_t d2 = e[2], d3 = e[3];
++		unsigned type = (d3 >> 16) & 0xffu, chid = d3 >> 24, code = d2 >> 24;
++		if (type == EV_XFER_COMPLETE && chid < 2) {
++			*done |= 1u << chid;
++			if (code == EV_CODE_ERR) {
++				err = EIO;
++			}
++		}
++		if ((type != EV_XFER_COMPLETE || code == EV_CODE_ERR) && kg.logged < 16) {
++			kg.logged++;
++			printf("SWEET TOUCH: gpi event %08x %08x %08x %08x\n", e[0], e[1], d2, d3);
++		}
++		kg.evr = (kg.evr + 16u) % GD_EV_LEN;
++		kg.evw = (kg.evw + 16u) % GD_EV_LEN;
++		any = true;
++	}
++	if (any) {
++		gw(G_EV_DB(n), base + kg.evw);
++		gw(G_IEOB_CLR(n), 1);
++	}
++	return err;
++}
++
++static int
++gpi_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
++{
++	if (kt.dead) {
++		return EIO;
++	}
++	if (len == 0 || len > GD_BUF_MAX) {
++		return EINVAL;
++	}
++	uint32_t lo = (uint32_t)kg.pa, hi = (uint32_t)(kg.pa >> 32), n = kg.n;
++	bcopy(tx, (void *)(kg.va + GD_TXB), len);
++	bzero((void *)(kg.va + GD_RXB), len);
++	gd_inval(GD_TXB, GD_BUF_MAX * 2u);     /* clean + invalidate both buffers */
++	/* RX first: one DMA TRE */
++	gpi_tre(GD_RXR, &kg.rxw, lo + GD_RXB, hi, len, TRE_TYPE(TRE_DMA) | TRE_IEOT);
++	gw(G_CH_DB(n, 1), lo + GD_RXR + kg.rxw);
++	/* TX: CONFIG0 (8-bit words, packing, mode 0, clock), GO full duplex on CS0, DMA */
++	gpi_tre(GD_TXR, &kg.txw, (8u - 4u) | (1u << 24) | (1u << 25), 0,
++	    (kt.div & 0xfffu) | (((uint32_t)kt.clk_idx & 0xfu) << 16), TRE_TYPE(TRE_CONFIG0) | TRE_CHAIN);
++	gpi_tre(GD_TXR, &kg.txw, 3u /* SPI_DUPLEX */, 0, 0, TRE_TYPE(TRE_GO) | TRE_CHAIN | TRE_LINK);
++	gpi_tre(GD_TXR, &kg.txw, lo + GD_TXB, hi, len, TRE_TYPE(TRE_DMA) | TRE_IEOT);
++	gw(G_CH_DB(n, 0), lo + GD_TXR + kg.txw);
++	unsigned done = 0;
++	int err = 0;
++	for (unsigned spin = 0; spin < 50000u; ++spin) {        /* ~50 ms */
++		err = gpi_reap(&done);
++		if (err || done == 3u) {
++			break;
++		}
++		/* TX done and the RX ring consumed: accept without an RX event */
++		if ((done & 1u) && gr(G_CH_CNTXT(n, 1) + CX_RP_LO) == lo + GD_RXR + kg.rxw && spin > 2000u) {
++			done |= 2u;
++			break;
++		}
++		delay(1);
++	}
++	if (done != 3u || err) {
++		kg.fails++;
++		if (kg.logged < 16) {
++			kg.logged++;
++			printf("SWEET TOUCH: gpi xfer len=%u done=%#x err=%d (fails %u)\n", len, done, err, kg.fails);
++			gpi_dump("xfer failed");
++		}
++		if (kg.fails >= 40u) {
++			printf("SWEET TOUCH: gpi: too many failures; stopping\n");
++			kt.dead = true;
++		}
++		return err ? err : ETIMEDOUT;
++	}
++	gd_inval(GD_RXB, len);
++	bcopy((const void *)(kg.va + GD_RXB), rx, len);
++	return 0;
++}
++
++/* SE side of GPI mode (geni_se_init + geni_se_select_gpi_mode). */
++static bool
++kt_se_init_gpi(void)
++{
++	if (kt_rd(kt.se, SE_STATUS) & 1u) {
++		printf("SWEET TOUCH: SE3 has an active command; stopping\n");
++		return false;
++	}
++	kt_wr(kt.se, SE_M_IRQ_CLR, 0xffffffffu);
++	kt_wr(kt.se, SE_S_IRQ_CLR, 0xffffffffu);
++	kt_wr(kt.se, SE_DMA_TX_CLR, 0xffffffffu);
++	kt_wr(kt.se, SE_DMA_RX_CLR, 0xffffffffu);
++	kt_wr(kt.se, SE_CGC_CTRL, kt_rd(kt.se, SE_CGC_CTRL) | 0x7fu);
++	kt_wr(kt.se, SE_DMA_GEN_CFG, kt_rd(kt.se, SE_DMA_GEN_CFG) | 0xfu);
++	kt_wr(kt.se, SE_OUTPUT_CTRL, 0x7fu);
++	kt_wr(kt.se, SE_FORCE_DEFAULT, 1u);
++	kt_wr(kt.se, SE_IRQ_EN, 0);
++	kt_wr(kt.se, SE_M_IRQ_EN, kt_rd(kt.se, SE_M_IRQ_EN) & ~(M_DONE | (1u << 26) | (1u << 27) | (1u << 30)));
++	kt_wr(kt.se, SE_DMA_MODE, 1u);
++	kt_wr(kt.se, SE_GSI_EVENT_EN, kt_rd(kt.se, SE_GSI_EVENT_EN) | 0xfu);
++	kt_wr(kt.se, SE_SPI_LOOPBACK, 0);
++	kt_wr(kt.se, SE_SPI_DEMUX_INV, 0);
++	kt_wr(kt.se, SE_SPI_DEMUX_SEL, 0);
++	printf("SWEET TOUCH: se3 in GPI mode: dma-mode=%#x gsi-event-en=%#x m-irq-en=%#x\n",
++	    kt_rd(kt.se, SE_DMA_MODE), kt_rd(kt.se, SE_GSI_EVENT_EN), kt_rd(kt.se, SE_M_IRQ_EN));
++	if (!gpi_init()) {
++		return false;
++	}
++	kt.gpi = true;
++	return true;
++}
++
++
+ static bool
+ kt_se_init(void)
+ {
+@@ -602,6 +1090,10 @@ kt_se_init(void)
+ 	unsigned width = (hw0 >> 24) & 0x3fu;
+ 	printf("SWEET TOUCH: se3 fw=%#x proto=%u if-disable=%#x hw0=%#x depth=%u width=%u qup=%#x status=%#x m-irq=%#x\n",
+ 	    fw, proto, ifdis, hw0, kt.depth, width, ver, kt_rd(kt.se, SE_STATUS), kt_rd(kt.se, SE_M_IRQ));
++	if (kt.fts && proto == 1 && (ifdis & 1u)) {
++		/* garnet: GSI-only firmware (FIFO_IF_DISABLE), as Android's spi-geni sees it */
++		return kt_se_init_gpi();
++	}
+ 	if (proto != 1 || (ifdis & 1u) || kt.depth < 8 || kt.depth > 64 || width != 32) {
+ 		printf("SWEET TOUCH: SE3 is not a FIFO-mode SPI master; stopping\n");
+ 		return false;
+@@ -673,6 +1165,9 @@ kt_abort(void)
+ static int
+ kt_xfer(const uint8_t *tx, uint8_t *rx, unsigned len)
+ {
++	if (kt.gpi) {
++		return gpi_xfer(tx, rx, len);
++	}
+ 	if (kt.dead) {
+ 		return EIO;
+ 	}
+@@ -1066,6 +1561,68 @@ ft_iovdd_dump(const char *when)
+ 	return (en & 0x80u) && (dir == 1 || dir == 2) && (out & 0x80u);
+ }
+ 
++/* ---- PM6150L GPIO3 (IOVDD enable) write, opt-in: sweettouchiovdd=1 ---- */
++
++#define SPMI_CORE_PA     0x0c400000u
++#define SPMI_CNFG_PA     0x0c42d000u
++#define SPMI_CHNLS_PA    0x0c500000u
++
++static int
++ft_spmi_write(unsigned sid, unsigned addr, uint8_t val)
++{
++	static vm_offset_t core, cnfg;
++	if (!core) {
++		core = ml_io_map(SPMI_CORE_PA, 0x3000);
++		cnfg = ml_io_map(SPMI_CNFG_PA, 0x1000);
++	}
++	if (!core || !cnfg) {
++		return ENOMEM;
++	}
++	uint32_t ver = kt_rd(core, 0);
++	if (ver < 0x70000000u || ver >= 0x80000000u) {
++		return ENOTSUP;         /* the offsets below are arbiter v7's */
++	}
++	uint32_t count = kt_rd(core, 4) & 0x7ffu, ppid = ((sid & 0xfu) << 8) | ((addr >> 8) & 0xffu);
++	int apid = -1;
++	for (uint32_t i = 0; i < count && i < 1024u; ++i) {
++		uint32_t map = kt_rd(core, 0x2000u + 4u * i);
++		if (map && ((map >> 8) & 0xfffu) == ppid && (kt_rd(cnfg, 4u * i) & 7u) == 0) {
++			apid = (int)i;          /* write channel owned by the apps EE (0) */
++			break;
++		}
++	}
++	if (apid < 0) {
++		return ENOENT;
++	}
++	vm_offset_t ch = ml_io_map(SPMI_CHNLS_PA + 0x1000u * (uint32_t)apid, 0x1000);
++	if (!ch) {
++		return ENOMEM;
++	}
++	kt_wr(ch, 0x10, val);                                   /* WDATA0 */
++	kt_wr(ch, 0x00, ((addr & 0xffu) << 4));                 /* EXT_WRITEL (0), 1 byte */
++	for (unsigned i = 0; i < 1000u; ++i) {
++		uint32_t st = kt_rd(ch, 0x08);
++		if (st & 1u) {
++			return (st & 0x0eu) ? EIO : 0;
++		}
++		delay(1);
++	}
++	return ETIMEDOUT;
++}
++
++/* Linux pinctrl-spmi-gpio (LV/MV) output high: DIG_OUT_SOURCE invert (const low -> high), MODE out. */
++static void
++ft_iovdd_on(void)
++{
++	uint8_t outctl = 0;
++	(void)sweet_spmi_peek(KT_L7E_SID, FT_GPIO3_BASE + 0x45u, &outctl);
++	int e1 = ft_spmi_write(KT_L7E_SID, FT_GPIO3_BASE + 0x44u, 0x80u);
++	int e2 = ft_spmi_write(KT_L7E_SID, FT_GPIO3_BASE + 0x40u, 0x01u);
++	printf("SWEET TOUCH: IOVDD on: dig-out-ctl was %#x, writes %d/%d\n", outctl, e1, e2);
++	kt_wait(5);
++	(void)ft_iovdd_dump("after write");
++}
++
+ static uint16_t
+ ft_crc(const uint8_t *p, unsigned n)
+ {
+@@ -1226,7 +1783,9 @@ ft_run(void)
+ 	if (kt_avdd()) {
+ 		printf("SWEET TOUCH: AVDD vote failed; trying the IC anyway\n");
+ 	}
+-	if (io != 1) {
++	if (io != 1 && kt.iovdd) {
++		ft_iovdd_on();
++	} else if (io != 1) {
+ 		printf("SWEET TOUCH: IOVDD enable GPIO does not look on (%d); switching it needs a PMIC write, "
+ 		    "not done in stage 1: the probe below shows whether the IC answers anyway\n", io);
+ 	}
+@@ -1374,6 +1933,11 @@ kunzite_touch_init(void)
+ 	(void)PE_parse_boot_argn("sweettouchdiv", &div, sizeof(div));
+ 	(void)PE_parse_boot_argn("sweettouchlog", &logn, sizeof(logn));
+ 	(void)PE_parse_boot_argn("sweettouchstale", &stale_ms, sizeof(stale_ms));
++	int iovdd = 0, smmu = 1;
++	(void)PE_parse_boot_argn("sweettouchiovdd", &iovdd, sizeof(iovdd));
++	(void)PE_parse_boot_argn("sweettouchsmmu", &smmu, sizeof(smmu));
++	kt.iovdd = iovdd == 1;
++	kg.smmu = smmu != 0;
+ 	if (!enabled) {
+ 		printf("SWEET TOUCH: disabled (sweettouch=0)\n");
+ 		return;
