@@ -20,6 +20,10 @@
   mount_hfs ran, fairplayd.H2 + bluetoothd respawn loop (no hardware: expected). :8022 agent
   refuses (not in this image). Screen: Apple logo (user, ~14:53) during the first-boot setup;
   **PosterBoard (lock screen) started by 15:02:55, ~15 min after handoff** (kunzite: ~16 min).
+  **User confirmed: the iOS 16 LOCK SCREEN is on garnet's panel (2026-12-04 ~15:05).** View-only
+  (no touch in xnu-boot-60). Leaving iOS: no software path in this image (no :8022 agent, no touch
+  for the power-off slider): hard reset Power+VolDown, which may pass through crashdump (hold again
+  ~20 s -> fastboot). Next boots skip the 15-min first-boot setup (database stays on iosroot).
   AegirPoster (astronomy wallpaper extension) aborts twice (sig 6, no GPU/Metal, as on kunzite).
   triald/coreduetd/duetexpertd/suggestd/searchd/siri AKS sel 17 calls all return 0.
   Charging under iOS still unknown (ADSP owns the charger): battery was ~39 % at boot.
