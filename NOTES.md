@@ -1,5 +1,11 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Patch 1006 BUILT (not booted yet):** CI run 47312818458 (cf5318d) success (runs 47307850434 attempts
+1+2 failed: no macOS arm64 runner acquired, capacity, not code) -> xnu/out-g7 (sha ed5d6fb9...,
+has "gpi irq regs now"); image shim/out/shim-boot-g7.img (sha 71a4962c..., same recipe as g6,
+sweettouch=2, no SMMU access, no PMIC write). Next: boot g7 (with the user's OK), watch for "gpi irq
+regs now: ... intset=0x1" then EV ALLOCATE; if it survives, the first GPI transfer is the next risk.
+
 **BOOT g6 (2026-12-04 17:31:31, 1005, RAM only): CRASHDUMP at the first GPI command (observed, live log
 backup/ios-boot-g6-20261204.log).** Slot A checked first in fastboot: unbootable no, successful yes,
 retry 6. Steps logged: se3 fw=0x102 if-disable=0x1 -> "SE3 into GPI mode" OK (dma-mode 1, gsi-event-en
