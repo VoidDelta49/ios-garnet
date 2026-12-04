@@ -1,5 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g4 (2026-12-04 16:27:02, RAM-only `fastboot boot shim/out/shim-boot-g4.img`, slot a, observed):**
+ABL accepted it at once. Live log backup/ios-boot-g4-20261204.log (tools/sweet-usbnet.sh: the
+interface is first usb0 and is renamed to enp101s0f3u2 a moment later -> the first run failed with
+"Cannot find device usb0"; rerun OK; script now works without nc). SpringBoard + backboardd up,
+no panic. **Touch (1003) stopped itself, safely:**
+- pins as found: SPI GPIO10-13 func 1, irq98 0x1, reset96 0x1.
+- L9E read FAILED: `status1=0 en=0 vset=0 mV (spmi 2/2/2/2/2)` -> the PM6150L LDO9 SPMI read
+  path/SID/address is wrong on garnet (L9E base 0x4800 assumed). Not yet voted.
+- IOVDD PM6150L GPIO3: status1=0x80 mode=0 dig-out=0 en=0x80 subtype=0x10 (reads OK).
+- GCC SE3 clock votes OK; DFS table read.
+- **`se3 fw=0x102 proto=1 if-disable=0x1` -> "SE3 is not a FIFO-mode SPI master; stopping".**
+  ROOT CAUSE: on garnet QUP1 SE3's firmware has FIFO_IF_DISABLE set = **GSI (GPI DMA) only**.
+  The garnet DT node (qupv3_se9_spi spi@a8c000) has `dmas = <gpi_dma1 ...>` and `qcom,rt`;
+  kunzite's SE3 was FIFO mode. NEXT (patch 1004): drive SPI through GPI DMA (qcom,gpi-dma: GPII
+  alloc/start, channel + event rings, CONFIG0/GO/DMA TREs, doorbell) - Linux qcom/gpi.c +
+  spi-geni-qcom.c's gsi path as the reference (read, not copied). Plus fix the L9E address.
+
 **CI FORK + NEXT STEPS (2026-12-04 evening):**
 - User chose a PUBLIC fork: https://github.com/VoidDelta49/ios-garnet (remote `fork`, branch
   `garnet` pushed; Actions enabled via API). Checked before: no serials/dumps tracked, garnet
