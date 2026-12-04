@@ -5,8 +5,12 @@
   `garnet` pushed; Actions enabled via API). Checked before: no serials/dumps tracked, garnet
   commits use the noreply address. First run 47294566190 failed at once: GitHub retired the
   `macos-14` runner -> xnu.yml now `macos-15` (commit 489c68c). Run **47294664854** (kernel with
-  1002 + 1003) in progress, cold ccache. RISK: macos-15 may only carry Xcode 16, whose iig emits
-  IORPC.kernelContent (the workflow picks the oldest Xcode on the image).
+  1002 + 1003) **SUCCESS in 12 min** on macos-15 (the Xcode 16 iig worry did not bite).
+  Kernel -> xnu/out-g4 (sha 38deeb84...); strings show "garnet FT3683G", "FT3683G probe err=%d",
+  canvas-width/height. **Image shim/out/shim-boot-g4.img** (sha ec2ad5e6...) = g3's recipe
+  (garnet-ios.adt --native, same cmdline) with the new kernel and `sweettouch=2` instead of 0.
+  NOT booted yet. Watch the UDP log for "SWEET TOUCH: FT probe", "IOVDD (PM6150L GPIO3)",
+  "L9E", "polling IRQ GPIO98", "stats frames=". If IOVDD reads off -> stage 2 (PMIC write, ask).
 - Roadmap agreed with the user (touch, then GPU, battery later):
   1. Touch: CI kernel -> RAM-only boot with `sweettouch=2`, read the 1003 probe over UDP 5140.
      Same boot: CHARGING TEST (Android % before, iOS ~30 min plugged in, Android % after).
