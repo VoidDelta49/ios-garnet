@@ -1,6 +1,14 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
 **WIPE DAY 2026-12-04 (observed, newest first):**
+- **Android after the carve: boot-animation loop.** OrangeFox (adb works there): /metadata got
+  ext4, /data decrypted fine, but 17 zygote64 tombstones: "libadbconnection_client.so not found"
+  (com.android.adbd capex never decompressed; all other apexes were), plus camera provider
+  crashes. /data f2fs features (from the host's make_f2fs via `fastboot -w`): encryption,
+  extra_attr, projquota, quota_ino, verity, pin_file - NO compression although the vendor fstab
+  mounts with compress_mode=user,compress_cache. Fix tried: OrangeFox Format Data (on-device
+  mkfs with the fstab's features). TODO garnet-dualboot.sh carve: replace `fastboot -w` with
+  erasing userdata/metadata and letting recovery or fs_mgr format on the device.
 - iOS root built: IPSW iPhone10,3 16.7.16 20H392 (6171035648 B, updates.cdn-apple.com) ->
   `tools/garnet-build-root.sh` -> research/ios16-root.img (65520M HFS+J, sha 47901b72...)
   + research/ios16-root.simg (12145287496 B, sha 6c547e8e...). The copy took ~4 min. mkiosroot's
