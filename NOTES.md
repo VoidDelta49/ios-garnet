@@ -94,7 +94,9 @@ Image: shim/out/shim-boot-hold.img. **Never exit a garnet shim with a long press
 - **Root image prerequisites:** IPSW iPhone10,3 16.7.16 20H392 (signed, 5.75 GiB, updates.cdn-apple.com)
   NOT downloaded (needs the user's OK); apfs-fuse + hfsprogs missing (AUR, sudo); 146 GB free.
 - **docs/garnet-wipe-day.md**: the backup + carve + flash runbook with the first full-iOS cmdline.
-- Waiting on the user: fork for CI (1002+1003 kernel), OK to download the IPSW, sudo for tools,
+- CI fork: the user named VoidDelta49/ios-garnet (does not exist yet), then chose to SKIP creating it
+  for now (public vs private undecided; private = limited macOS minutes). Do not create it unasked.
+- Waiting on the user: that fork decision (1002+1003 kernel), OK to download the IPSW, sudo for tools,
   phone time for: RAM boot with sweetusb=2 live log + key test + 1003 touch probe + HOLD exit test.
 
 **Kernel boot g2 (2026-12-03 21:39:36): USERSPACE PID 1 RUNS ON GARNET (user's photo, observed).**
