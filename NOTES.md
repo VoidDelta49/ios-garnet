@@ -1,5 +1,18 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g8 (2026-12-04 19:22:43, 1007 + sweettouchiovdd=1, RAM only, automated): CRASHDUMP at the first
+GPI transfer again (observed; live log empty, the sudo prompt was not answered; iosroot ring
+backup/ios-ring-g8-20261204.txt flush #43).** Slot A healthy before and after. New facts:
+- apps SMMU (garnet): sCR0=0x220406 ID0=0x4c017e7e ID1=0x6000004d (126 SMRs, 77 CBs, 4 KiB pages
+  x128). UFS sid 0x20 = SMR2 0x80000020, S2CR 0x2 -> CB2 with SCTLR 0x0a9f00e0 (M=0: the
+  bootloader's identity CB, memattr forced WB/shareable) = the route UFS DMA uses.
+- 1007's route: SMR6 0x80000416, S2CR 0x6 -> new CB6 (CBAR 0x1f000, SCTLR 0) read back "OK".
+- IOVDD write worked: GPIO3 mode 0 -> 0x1, dig-out 0 -> 0x80, en 0x80 (writes 0/0).
+- GPII 1 started as in g7 (rings at 0x905330000); then "step: first GPI transfer" and reset.
+[guess] CB6 is not backed by the hypervisor's S2 (or its VMID/attributes differ), so the
+first TRE fetch still faults. Next (1008): route 0x416 to the UFS's own CB (copy its S2CR), log
+CB2's CBAR/CBA2R, and split the transfer into logged sub-steps (RX doorbell = first fetch, then TX).
+
 **Patch 1007 (touch end to end), commit 5345ea1, CI run 47320824466 (building).** From Android
 (rooted, read only) this session: touch node spi@a8c000/n16-touch@0 "focaltech,n16-3683g-spi",
 spi-max-frequency 12 MHz, mode 0, display-coords 19520x43392 (1/16 px), irq GPIO98 falling
