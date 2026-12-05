@@ -29,7 +29,17 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
-**STEP 3 = KERNEL INSTALLER (user's choice, 2026-12-05 ~17:00), written, NOT pushed/built/booted:**
+**I1 = INSTALL DONE (2026-12-05 17:17:27, RAM boot shim/out/shim-boot-i1.img sha a3eac32d..., g21 =
+CI 47502410375 @ 64817e7 (1021) + garnet-ios-gpufw-install.adt + g18d cmdline + `sweetinstall=1`;
+user OK'd push, build, install). iosroot WRITTEN by XNU (observed, backup/ios-boot-i1-20261205.log):**
+"root read-write after 250 ms; 7 entries", made /topaz, /topaz/lib, /topaz/bin; wrote the 3 dylibs
+(0644 0:0), backboardd/eagl-check/kunzite-agent (0755 0:0); "backup .../launchd.plist.pre-topaz
+(795217 bytes, mode 644, 0:80)"; wrote launchd.plist (795410 B, 0644 0:0 - the original was 0:80,
+root:admin; launchd reads it as root, [guess] harmless); "DONE: 7 written, 0 already there, of 7".
+research/ios16-root.img no longer equals the phone (/topaz/*, new launchd.plist + .pre-topaz).
+Next G1 (shim-boot-g1.img sha 077214c5...: g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1 gl=0`).
+
+**STEP 3 = KERNEL INSTALLER (user's choice, 2026-12-05 ~17:00), pushed 64817e7, built (g21):**
 - **xnu 1021** (bsd/dev/sweet_install.c + vfs_syscalls.c sweet_kern_mkdir/rename + RedwoodGPU.cpp
   sweet_dt_prop/drop + sweet_ufs.c hook): `sweetinstall=1` -> once the root is read-write, the
   ADT's /chosen/sweet-install entries are written by XNU's HFS: mkdir -p, <path>.sweet-new +
