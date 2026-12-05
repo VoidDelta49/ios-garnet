@@ -1,5 +1,25 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**DUAL BOOT SOFT-BRICK - ROOT CAUSE (2026-12-05 ~10:30, from Qualcomm ABL source QRD-Development/abl):**
+Cold boot did not help. QcomModulePkg/Library/BootLib/PartitionTableUpdate.c: FindBootableSlot() ->
+ValidateSlotGuids(slot) returns EFI_DEVICE_ERROR if boot_<slot> and abl_<slot> have the SAME type GUID
+(inactive copies all carry 77036cd4-03d5-42bb-8ed1-37e5a88baa34; checked in the 09:25 sde backup: every
+*_b had it, *_a their real GUIDs) or if the UFS boot LUN does not match (LUN1<->_a, LUN2<->_b). It runs
+for every boot path incl. `fastboot boot` and `continue`. SetActiveSlot() (fastboot set_active, and the
+B->A fallback in HandleActiveSlotUnbootable) calls SwitchPtnSlots() = swap the type GUIDs of EVERY
+_a/_b pair on every LUN + move the boot LUN, but only when the attribute-current slot differs.
+Sequence: slotswitch set attrs B (no swap) -> ValidateSlotGuids(B) failed (boot_b/abl_b both 77036cd4,
+LUN 1) -> fastboot. Next boot: B retries 0 -> fallback SetActiveSlot(A) from "current" B -> SWAPPED all
+GUIDs -> now attrs A + GUIDs in B layout -> boot_a/abl_a both 77036cd4 -> Device Error forever.
+Every ABL slot op flips attrs AND swaps, so the mismatch is invariant. ABL's `fastboot flash
+partition:N` (WriteGpt) ERASES THE WHOLE LUN first (ErasePartition on the LUN BlockIo) - never use it.
+FIX NEEDS a raw write of the GPTs of sda (vbmeta_system), sdb + sdc (xbl, xbl_config, multiimg*) and
+sde (27 pairs incl. boot/abl) back to backup/full-20261205-092503/sd{a,b,c,e}-{front,back}.bin
+(or swapping each pair's type GUID back + CRCs), with boot LUN 1. Only EDL (9008) firehose can do that
+outside ABL; garnet's loader is EDL-auth-locked (bkerler/edl#692) -> Xiaomi service / authorized EDL.
+Partition CONTENTS are all intact (Android slot A, iOS root, firmware, persist). dualboot/reboot-ios.sh
+now refuses; GARNET.md warns. Lesson: never write A/B attributes alone on Qualcomm; use set_active/bootctl.
+
 **DUAL BOOT FIRST SWITCH (2026-12-05 09:28-09:50) - PHONE STUCK IN FASTBOOT (observed, investigating):**
 User OK'd the plan. copy-slot (user typed COPY) copied 30 A->B pairs, each cmp-verified (my re-check:
 only mdtpsecapp differs - SKIPPED by the script, sizes 0x500000 vs 0x400000, so mdtpsecapp_b is the

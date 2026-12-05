@@ -28,6 +28,12 @@ What this branch adds on top of kunzite:
 
 ## How the dual boot works
 
+> **WARNING (2026-12-05): `reboot-ios` / `slotswitch ios-once` is DISABLED.** Tested on a real garnet it
+> soft-bricked the phone into fastboot. Qualcomm's ABL does not just read the boot_a/boot_b attribute
+> bits: a slot switch also swaps the partition type GUIDs of every `_a`/`_b` pair and the UFS boot LUN,
+> and `ValidateSlotGuids()` refuses to boot otherwise ("Device Error"). The model below is wrong. Use
+> `fastboot set_active` (or Android's bootctl HAL) for slot switches; never edit the attributes alone.
+
 ```
                   Android (slot A, untouched)          iOS
  boot partition   boot_a: Android kernel               boot_b: the shim + XNU payload

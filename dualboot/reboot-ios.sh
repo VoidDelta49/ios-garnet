@@ -24,8 +24,16 @@ lun=$(echo "$part" | sed 's/[0-9]*$//')
 
 case "${1:-}" in
 --status) exec "$SW" "$lun" status ;;
---cancel) exec "$SW" "$lun" android ;;
 esac
+
+# DISABLED (2026-12-05): flipping only the boot_a/boot_b attribute bits is WRONG on Qualcomm ABL.
+# A real slot switch also swaps the partition TYPE GUIDs of every _a/_b pair (SwitchPtnSlots) and the
+# UFS boot LUN; ABL's ValidateSlotGuids() refuses to boot a slot whose boot_x and abl_x GUIDs are
+# equal (both the inactive 77036cd4-03d5-42bb-8ed1-37e5a88baa34) or whose boot LUN does not match.
+# On garnet this left the phone in fastboot ("Failed to load image from partition: Device Error")
+# and every ABL slot command keeps the mismatch. See NOTES.md, "DUAL BOOT FIRST SWITCH".
+echo "reboot-ios is disabled: the attribute-only slot switch breaks Qualcomm ABL (see NOTES.md)."
+exit 1
 
 # An unfinished Virtual A/B update (OTA waiting for reboot or merging) must not be
 # disturbed: switching slots in the middle of one can lose the update.
