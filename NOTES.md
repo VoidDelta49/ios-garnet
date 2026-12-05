@@ -1,5 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**DUAL BOOT FIRST SWITCH (2026-12-05 09:28-09:50) - PHONE STUCK IN FASTBOOT (observed, investigating):**
+User OK'd the plan. copy-slot (user typed COPY) copied 30 A->B pairs, each cmp-verified (my re-check:
+only mdtpsecapp differs - SKIPPED by the script, sizes 0x500000 vs 0x400000, so mdtpsecapp_b is the
+OLD ROM's). flash-shim: boot_b = shim-boot-garnet-touch.img (sha a4ce5f39... read back = MATCH).
+Android then booted fine from slot a (~09:33). KernelSU module installed via ksud (staged in
+/data/adb/modules_update/garnet_dualboot). reboot-ios (09:35:48): slotswitch -> boot_a inactive
+prio 2 tries 6 successful; boot_b ACTIVE prio 3 tries 1. Phone came up in FASTBOOT, not iOS
+(current-slot b, b tries 0). `fastboot reboot` -> fastboot again, b now UNBOOTABLE, current-slot a
+(fallback logic worked). `fastboot reboot` -> fastboot again. `fastboot continue` -> "Failed to load
+image from partition: Device Error". `fastboot boot backup/full-20261205-092503/boot_a.img` (Android's
+own) -> "Failed to load/authenticate boot image: Device Error" (fastboot boot worked all morning, last
+09:12). `fastboot set_active a` OK (A now tries 7, not successful) -> continue: same error. GPT sizes
+and slot vars read fine; slotswitch code re-read: only attr words + CRCs, backup-first, verified.
+Suspect: state left by the first slot-B chain start (TZ/keymaster/RPMB/MDTP - mdtpsecapp_b old?) that
+survives warm resets. Next: COLD power cycle (user holds power until off, then powers on). Backups:
+backup/full-20261205-092503 (+ slot-b-before-copy/). Do NOT write anything more until understood.
+
 **DUAL BOOT prep (2026-12-05 09:25, read-only so far):** phone in Android slot a, KernelSU root. slotswitch
 status: boot_a ACTIVE prio 3 tries 6 successful bootable; boot_b inactive prio 3 tries 7 successful
 bootable; iosroot present (LBA 107611904..124389370). Slot B firmware is the OLD ROM's: 23 of 31 A/B
