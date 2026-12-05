@@ -29,6 +29,27 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**GPU STATUS (2026-12-05 15:25) - prepared, nothing pushed, P1 not booted yet:**
+- P1 image shim/out/shim-boot-p1.img (sha f5e931bf..., boots iOS directly, no menu) = g18 kernel
+  (xnu/out-g18) + garnet-ios.adt + g18d cmdline + `kgpu=11 kgpu_delay=90 kgpu_hold=10`. Watcher
+  (scratchpad p-cycle.sh IMAGE NAME: listener -> backup/ios-boot-p1-YYYYMMDD.log, waits for fastboot,
+  checks slot a, `fastboot boot`, stops at "SWEET KGPU: run over" / crashdump / 15 min) was waiting
+  from 15:15; the phone was still in HyperOS. Read from the log: step 2 speed bin, step 1 ARC tables,
+  steps 4-5 writes, 8-9 SMMU banks, 11 PAS 13 support.
+- Commit 07617de = xnu **1018** (not built yet): topaz_fw_read takes files from the ADT's
+  /chosen/sweet-files first (sweet_dt_file in RedwoodGPU.cpp), kg_bin_levels for all 6 stock bins.
+  xnu-cc.py: 0 errors, no new warnings; applies on the 1017 tree. ADT with garnet's firmware:
+  `tools/adt-addfiles.py shim/out/garnet-ios.adt shim/out/garnet-ios-gpufw.adt
+  research/garnet-vendor/fw/{a710_zap.mdt,a710_zap.b01,gmu_gen70000.bin,a710_sqe.fw}` (112660 B, built).
+  P2 after CI: payload with garnet-ios-gpufw.adt + `kgpu=21` (non-keep: undone after 21), expect
+  "SWEET FW: ... from the ADT", "TRUSTZONE ACCEPTS THE ZAP", "THE GPU WROTE A WORD".
+- Commit 8d112f8 = .github/workflows/userland.yml (manual): Mesa 25.0.7 + topaz GL + wrappers +
+  eagl-check + agent -> artifact topaz-userland laid out as the target paths (topaz/lib, topaz/bin,
+  tools/), SHA256SUMS. Never run yet. libtopaz-inject's 20H392 function addresses checked against
+  garnet's own cache (dsc-sym: function_supported/function_uniform resolve at +0x0).
+- Needs the user: OK to push `garnet` to VoidDelta49/ios-garnet, then `gh workflow run xnu.yml
+  --ref garnet` and `gh workflow run userland.yml --ref garnet`.
+
 **GPU ON GARNET - STEP 1, READ-ONLY FINDINGS (2026-12-05 ~15:30; code = CI 47490156300 xnu-buildtree,
 DT = dtb/garnet-live.dtb + stock vendor_boot/dtbo of OS3.0.304.0; nothing run on the phone yet).**
 What runs: bsd/dev/kunzite_adreno.c (4951 lines, patches 0971-0998) is in the g18 kernel (275 "SWEET
