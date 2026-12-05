@@ -1,8 +1,22 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
-**RECOVERED (2026-12-05): partition:4/1/2 + global flash_all.sh all OKAY (flash_all 11m32s); phone boots stock HyperOS OS3.0.304.0.WNRMIXM (user confirmed). Data wiped, no root, LUN0 iosroot carve still present, LUN5 untouched. Next session: re-root/crDroid only if wanted; iOS testing needs `fastboot boot` (RAM) only - never reboot-ios.** (was: RECOVERY IN PROGRESS) Step 1 (`fastboot flash
-partition:4 gpt_both4.bin`) is DONE (OKAY): LUN4 erased + stock table. Phone must stay in fastboot until
-steps 2-4 (partition:1, partition:2, global flash_all.sh) are run. Do not reboot it.
+**CURRENT STATE (2026-12-05 ~11:20) - phone recovered, works on stock HyperOS.**
+- Recovery done: `fastboot flash partition:4/1/2` (stock gpt_both) + global `flash_all.sh` all OKAY
+  (11m32s); phone boots HyperOS OS3.0.304.0.WNRMIXM (user confirmed). Runbook + record archived in
+  docs/garnet-recovery-20261205.md (was RECOVERY-NOW.md).
+- Side effects: data wiped, no root (KernelSU/crDroid gone), 21 LUN4 per-device partitions blank
+  (secdata, tzsc, connsec, uefivarstore, limits, mdtp, bk41-43, ...; firmware expected to recreate
+  them - NOT verified). LUN0 `iosroot` carve still present (userdata 64 GiB smaller). LUN3/LUN5
+  (persist, modemst1/2, fsg, fsc) untouched. Slot a active.
+- iOS work intact and committed: touch works (g14, xnu 1013/1014), everyday image
+  shim/out/shim-boot-garnet-touch.img, unattended cycle tools/garnet-cycle.sh.
+- Rules from today: iOS testing only via `fastboot boot` (RAM). `reboot-ios` is disabled for good;
+  never write A/B slot attributes alone on Qualcomm (ABL ValidateSlotGuids/SwitchPtnSlots - see
+  "DUAL BOOT SOFT-BRICK" below). Never `fastboot flash partition:N` unless erasing that LUN is intended.
+- Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
+  Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
+
+The sections below are the history of 2026-12-05, newest first.
 
 **RECOVERY PLAN (2026-12-05 ~11:05, user accepted data loss + the 21 blank LUN4 partitions):** global
 fastboot ROM /home/mja/Downloads/iosgarnet/garnet_global_images_OS3.0.304.0.WNRMIXM_16.0 (anti 1). Checked:
