@@ -1,5 +1,15 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g15 (2026-12-05 09:12:59, 1014, unattended): touch up 46 s after `fastboot boot` (g14: 97 s).**
+CI run 47458319434. IOVDD switched on with no boot-arg (default now), no step pauses, LOCK + first
+transfer OK, chip 0x56/0x72 FW 0x37, polling. **Everyday image: shim/out/shim-boot-garnet-touch.img**
+(sha256 a4ce5f39..., kernel xnu/out-g15 = 1014, cmdline = tools/garnet-cycle.sh's CMDLINE without
+sweettouchfailreboot: "... ufslogsecs=1 sweettouch=2 sweetusb=2"). Test images still add
+sweettouchfailreboot=1 (RELEASE=1 omits it). Next (user's choice pending): dual boot (shim in
+boot_b, needs OK + backups) or GPU phase 1 (kgpu=21 kgpu_keep=1 bring-up on garnet, macOS CI job for
+userland/mesa + userland/gpu, agent + /topaz/* into the iOS root = reflash iosroot with OK,
+eagl-check, backboardd wrapper with OK). Metal later (Turnip + MTLDriver + AIR->SPIR-V).
+
 **BOOT g14 (2026-12-05 08:54:28, 1013 + IOVDD + failreboot, unattended): TOUCH WORKS (observed).**
 Live log backup/ios-boot-g14-20261205.log. LOCK event yes, lock held; "gpi: first transfer OK (len 10,
 rx 01 01 01 01)"; "FT probe 0: id(a3)=0x56 id2(9f)=0x72 fw(a6)=0x37" (= Android's chip id 0x5672,
