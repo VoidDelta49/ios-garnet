@@ -112,3 +112,65 @@ unsigned keys_read(void)
 		k |= KEY_VOLUP;
 	return k;
 }
+
+/*
+ * One PMIC register write through the arbiter v7 write channel (chnls
+ * 0xc500000 + 0x1000 * apid), the routine the iOS kernel uses on garnet for the
+ * touch IOVDD GPIO (xnu patch 1004). Only an APID owned by the apps EE (cnfg
+ * bits 2:0 == 0) is used; otherwise nothing is written.
+ */
+#define HK_CHNLS	0x0c500000UL
+
+static int pmic_write(uint32_t sid, uint32_t addr, uint8_t val)
+{
+	uint32_t ver = hk_rd(HK_CORE), count = hk_rd(HK_CORE + 4) & 0x7ff;
+	uint32_t ppid = ((sid & 0xf) << 8) | ((addr >> 8) & 0xff), apid = HK_NO_APID;
+
+	if (ver < 0x70000000U || ver >= 0x80000000U || !count || count > 1024)
+		return -1;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t map = hk_rd(HK_CORE + 0x2000 + 4 * i);
+		if (map && ((map >> 8) & 0xfff) == ppid && (hk_rd(HK_CNFG + 4 * i) & 7) == 0) {
+			apid = i;
+			break;
+		}
+	}
+	if (apid == HK_NO_APID)
+		return -2;
+	uintptr_t ch = HK_CHNLS + 0x1000 * apid;
+	__asm__ volatile("dmb oshst" ::: "memory");
+	wr32(ch + 0x10, val);				/* WDATA0 */
+	wr32(ch + 0x00, (addr & 0xff) << 4);		/* EXT_WRITEL, 1 byte */
+	__asm__ volatile("dsb osh" ::: "memory");
+	for (int i = 0; i < 1000; i++) {
+		uint32_t st = hk_rd(ch + 0x08);
+		if (st & 1)
+			return (st & 0x0e) ? -3 : 0;
+		delay_ms(1);
+	}
+	return -4;
+}
+
+/*
+ * Reboot reason as Linux qcom-reboot-reason leaves it for the bootloader
+ * (live FDT: reboot_reason -> PMK8350 sdam@7100 cell restart@48, bits 7:1).
+ * Read-modify-write keeps bit 0. Returns 0 if the byte reads back as written.
+ */
+int pmic_reboot_reason(uint8_t reason, uint8_t *before, uint8_t *after)
+{
+	uint32_t count = hk_rd(HK_CORE + 4) & 0x7ff;
+	uint32_t apid = hk_find_apid(0x071, count);	/* SID 0, SDAM 0x71xx */
+	uint8_t v = 0;
+
+	*before = *after = 0xff;
+	if (!hk_read(apid, 0x7148, &v))
+		return -5;
+	*before = v;
+	int rc = pmic_write(0, 0x7148, (uint8_t)((v & 1) | (reason << 1)));
+	if (rc)
+		return rc;
+	if (!hk_read(apid, 0x7148, &v))
+		return -6;
+	*after = v;
+	return v == (uint8_t)((*before & 1) | (reason << 1)) ? 0 : -7;
+}

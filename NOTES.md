@@ -16,6 +16,17 @@
 - Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
   Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
 
+**BOOT MENU v2 (2026-12-05 ~12:10, RAM boots only, image shim/out/chooser-stock-touch.img sha 7cddaa06...):**
+Modern UI (menuui.c: gradient, rounded cards, anti-aliased Noto Sans + Material icons from aafont.h,
+gen_aafont.py; host preview shim/out/menu-preview.png via out/host_menu). Items: Android / iOS / Recovery /
+Fastboot / Power off. OBSERVED: the IMEM restart_reason word (0x146aa65c = 0x77665502) alone is IGNORED
+by garnet's ABL (12:01: Recovery -> normal Android). Fix: keys.c pmic_reboot_reason() writes the PMK8350
+SDAM cell (SID 0 0x7148, bits 7:1 = reason, recovery 1 / bootloader 2, bit 0 kept; FDT reboot_reason ->
+sdam@7100 restart@48) through the arbiter v7 write channel (chnls 0xc500000 + 0x1000*apid, apps-owned
+APID only, read back) = xnu 1004's tested routine. 12:07: Recovery -> Xiaomi recovery (user confirmed,
+USB 18d1:4e11). 12:10: Fastboot -> back in fastboot after 10 s (USB 18d1:d00d, slot a). Look on the real
+screen: user saw it (no complaints reported). Power off not tested.
+
 **BOOT MENU WORKS ON THE PHONE (2026-12-05, RAM boots of shim/out/chooser-stock-touch.img, nothing flashed):**
 Before: fastboot current-slot a, a bootable+successful (retry 6), b not successful, iosroot still present
 (0x10000FB000). M1/M2 11:48:27 `fastboot boot`: user saw the menu, left it -> 5 s timeout -> Android:

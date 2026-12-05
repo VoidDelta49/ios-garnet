@@ -144,6 +144,31 @@ static void __attribute__((noreturn)) boot_android(uintptr_t dtb)
 	boot_linux(entry, dtb);
 }
 
+/*
+ * Restart into recovery/fastboot. garnet's ABL ignored the IMEM word alone
+ * (2026-12-05: Recovery came up as a normal boot), so the reason also goes
+ * where Linux puts it: the PMK8350 SDAM cell. The IMEM word is kept for
+ * platforms that read it.
+ */
+static void __attribute__((noreturn)) restart_to(uint8_t pmic, uint32_t imem, const char *msg)
+{
+	uint8_t before, after;
+	int rc = pmic_reboot_reason(pmic, &before, &after);
+	char s[] = "...... (sdam 48: .. -> .., rc .)";
+	const char *hex = "0123456789ABCDEF";
+
+	*(volatile uint32_t *)IMEM_RESTART_REASON = imem;
+	s[17] = hex[before >> 4];
+	s[18] = hex[before & 15];
+	s[23] = hex[after >> 4];
+	s[24] = hex[after & 15];
+	s[30] = rc ? (char)('0' - rc) : '0';
+	ui_status(msg, rc != 0);
+	ui_debug_line(s + 7);
+	delay_ms(rc ? 6000 : 1200);
+	psci(PSCI_SYSTEM_RESET);
+}
+
 void menu_run(uintptr_t dtb)
 {
 	int sel = MENU_ANDROID;
@@ -197,13 +222,9 @@ void menu_run(uintptr_t dtb)
 	case MENU_ANDROID:
 		boot_android(dtb);
 	case MENU_RECOVERY:
-		ui_status("Restarting to recovery", 0);
-		*(volatile uint32_t *)IMEM_RESTART_REASON = RESTART_RECOVERY;
-		psci(PSCI_SYSTEM_RESET);
+		restart_to(REBOOT_RECOVERY, RESTART_RECOVERY, "Restarting to recovery");
 	case MENU_FASTBOOT:
-		ui_status("Restarting to fastboot", 0);
-		*(volatile uint32_t *)IMEM_RESTART_REASON = RESTART_BOOTLOADER;
-		psci(PSCI_SYSTEM_RESET);
+		restart_to(REBOOT_BOOTLOADER, RESTART_BOOTLOADER, "Restarting to fastboot");
 	case MENU_OFF:
 		ui_status("Powering off", 0);
 		delay_ms(500);

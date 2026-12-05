@@ -322,6 +322,12 @@ void ui_debug(uint64_t img, uint64_t dtb, uint64_t rs, uint64_t re)
 	text_c(AA_SMALL, FB_H - 130, s, C_TEXT3, BG_PAGE, 0);
 }
 
+void ui_debug_line(const char *s)
+{
+	page(FB_H - 140, FB_H - 60);
+	text_c(AA_SMALL, FB_H - 130, s, C_TEXT2, BG_PAGE, 0);
+}
+
 void ui_black(void)
 {
 	for (int y = 0; y < FB_H; y++) {
