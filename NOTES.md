@@ -13,7 +13,11 @@
 - Rules from today: iOS testing only via `fastboot boot` (RAM). `reboot-ios` is disabled for good;
   never write A/B slot attributes alone on Qualcomm (ABL ValidateSlotGuids/SwitchPtnSlots - see
   "DUAL BOOT SOFT-BRICK" below). Never `fastboot flash partition:N` unless erasing that LUN is intended.
-- **DUAL BOOT = BOOT MENU, FLASHED:** boot_a = shim/out/chooser-stock-g16.img since 2026-12-05 13:20
+- **DUAL BOOT = BOOT MENU, FLASHED:** boot_a = shim/out/chooser-stock-g18d.img since 2026-12-05 14:59
+  (kernel g18 = 1015-1017, cmdline without sweetfb_stayon + sweetdcs=1: real panel off/on with a
+  hardware brightness ramp; sha256 aec30818..., copy backup/boot-menu/boot_a-menu-g18d-20261205.img;
+  user OK; cold boot -> Android 15:00:28). Previous: g16 (below).
+  g16 = shim/out/chooser-stock-g16.img since 2026-12-05 13:20
   (kernel g16 = 1015: Power + Vol-up 3 s = clean restart to the menu; sha256 11de82ad..., copy
   backup/boot-menu/boot_a-menu-g16-20261205.img; user OK; cold boot -> Android via timeout 13:21:35).
   Before: 12:13 chooser-stock-touch.img (g15, sha 7cddaa06..., backup/boot-menu/boot_a-menu-20261205.img). Menu at every power-on:
