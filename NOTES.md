@@ -22,6 +22,24 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**BUTTONS / APP STALL ROOT CAUSES + xnu 1015 (2026-12-05 ~13:00):**
+Observed (user, normal-boot session): Volume up alone -> volume HUD; Power alone -> nothing; Power+Vol-up
+5 s -> nothing; apps opened ONCE, then stopped opening right after the Power+Vol-up attempt. Same order in
+the first report (combo first -> no app ever opened). Live log 12:4x (fastboot-boot session): the combo
+made SpringBoard exec InCallService (power-off/SOS path) but no UI showed; no "display off" request on a
+Power press (only one at boot, ignored by sweetfb_stayon). So problem (1) above is NOT the USB/normal-boot
+difference: [strong guess] SpringBoard wedges in the unfinished power-off/SOS transaction and blocks app
+launches; the USB-absent-on-normal-boot issue is separate (still open). Why SpringBoard never shows the
+slider / ignores Power alone: unknown - needs SpringBoard samples after the combo symbolized against the
+20H392 cache (no ipsw tool here; sweet sampler = every 120 s, SpringBoard+backboardd).
+Also found: nothing set PE_halt_restart (1012's note) -> IOPlatformExpert::haltRestart() = -1 -> no iOS
+shutdown/restart could ever finish. **Patch 1015** (sweet_keys.c): PE_halt_restart = PSCI SYSTEM_OFF /
+SYSTEM_RESET (panic types untouched); Power + Vol-up held 3 s -> reboot_kernel(RB_AUTOBOOT) on a new
+kernel thread (sync, unmount) -> PSCI reset -> menu; forced PSCI reset if still up 30 s later;
+sweetkeyreboot=0 disables. Syntax-checked: tools/xnu-cc.py with the g15 CI log + xnu-buildtree
+(system clang; CI_DXB path ios-garnet; injected error is caught). CI run 47481474697 (commit 92bafa4).
+Build: `RELEASE=1 tools/garnet-cycle.sh 47481474697 16 "power + volume-up held 3 s: clean restart" build`.
+
 **iOS FROM THE FLASHED MENU: TWO PROBLEMS (2026-12-05 ~12:20-12:47, user report + live log):**
 (1) Observed: iOS started from a NORMAL power-on (menu in boot_a, cold boot) reaches the home screen and
 UI moves fine, but NO app opens (Settings or any other) and the phone never appears on USB (host saw no
