@@ -7,8 +7,14 @@ bearssl_sha=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
 bearssl_tmp=$(mktemp -d)
 trap 'rm -rf "$bearssl_tmp"' EXIT
 git init -q "$bearssl_tmp"
-git -C "$bearssl_tmp" fetch -q --depth 1 \
-    https://www.bearssl.org/git/BearSSL "$bearssl_sha"
+# www.bearssl.org answers HTTP 502 now and then (CI 2026-12-05): retry, the commit pin below still holds
+for try in 1 2 3 4 5 6; do
+    git -C "$bearssl_tmp" fetch -q --depth 1 \
+        https://www.bearssl.org/git/BearSSL "$bearssl_sha" && break
+    [[ $try == 6 ]] && { echo "BearSSL fetch failed 6 times" >&2; exit 1; }
+    echo "BearSSL fetch attempt $try failed; retrying in $((try * 20)) s" >&2
+    sleep $((try * 20))
+done
 git -C "$bearssl_tmp" checkout -q FETCH_HEAD
 [[ "$(git -C "$bearssl_tmp" rev-parse HEAD)" == "$bearssl_sha" ]]
 python3 - "$bearssl_tmp" <<'PY'
