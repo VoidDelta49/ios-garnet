@@ -22,6 +22,14 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**g16 = 1015 WORKS (2026-12-05 13:15-13:18, RAM boot of shim/out/chooser-stock-g16.img, sha 11de82ad...):**
+CI 47481474697 success; payload-g16 everyday cmdline (RELEASE=1); shim/out/Image-g16-menu wrapped with the
+stock boot.img by mkchooser. Log (backup/ios-boot-apps1-20261205.log, from 13:16): "SWEET KEYS:
+halt/restart via PSCI installed"; touch up 13:16:47; user held Power + Vol-up -> 13:17:37 "power +
+volume-up held 3 s: clean restart" -> "syncing disks... Killing all processes" -> vfs_unmountall ->
+"hfs: unmount initiated on iOSRoot" (log ends: USB net down) -> phone back in the boot menu (user
+confirmed). boot_a still holds the g15 menu image (no 1015) until reflashed.
+
 **BUTTONS / APP STALL ROOT CAUSES + xnu 1015 (2026-12-05 ~13:00):**
 Observed (user, normal-boot session): Volume up alone -> volume HUD; Power alone -> nothing; Power+Vol-up
 5 s -> nothing; apps opened ONCE, then stopped opening right after the Power+Vol-up attempt. Same order in
