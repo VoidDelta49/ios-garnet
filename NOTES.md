@@ -1,5 +1,16 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Self-service check (2026-12-05 ~10:45): NO safe fastboot-only fix.** The only fastboot route would be
+`fastboot flash partition:4 gpt_both4.bin` (WriteGpt ERASES all of LUN4, writes the stock A-layout
+table) + reflash LUN4 by name from a matching ROM + our crDroid boot/vendor_boot/dtbo/vbmeta backups.
+But 21 LUN4 partitions are NOT restorable from any ROM: bk41_a/b, mdtpsecapp_a/b, mdtp_a/b, qmcs,
+qweslicstore_b, dip, bk42, limits, limits-cdsp, gsort, bk43, uefivarstore, secdata, mdcompress,
+connsec, tzsc, xbl_sc_logs. Xiaomi's EDL factory flash leaves them untouched (empty filename in
+rawprogram4.xml, absent from wipe_rawprogram_PHY4.xml) = per-device data kept on purpose (TZ secure
+channel, connectivity keys, thermal limits, Xiaomi backups). ABL has no fetch/upload, so they cannot
+be backed up first. Erasing LUN4 = permanent loss -> NOT recommended. Phone stays in fastboot (keep it
+plugged in) until an authorized EDL session writes backup/gpt-restore-20261205.
+
 **Stock fastboot ROM check (2026-12-05 ~10:30; user's download, CN build, NOT flashed - wrong region):**
 /home/mja/Downloads/iosgarnet/garnet_images_OS3.0.306.0.WNRCNXM_16.0 (anti_version 1 = device anti:1).
 flash_all.sh has NO `fastboot flash partition:N`: it flashes by name (*_ab, super, userdata...), then
