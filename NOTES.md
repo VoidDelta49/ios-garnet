@@ -17,7 +17,7 @@ FIX NEEDS a raw write of the GPTs of sda (vbmeta_system), sdb + sdc (xbl, xbl_co
 sde (27 pairs incl. boot/abl) back to backup/full-20261205-092503/sd{a,b,c,e}-{front,back}.bin
 (or swapping each pair's type GUID back + CRCs), with boot LUN 1. Only EDL (9008) firehose can do that
 outside ABL; garnet's loader is EDL-auth-locked (bkerler/edl#692) -> Xiaomi service / authorized EDL.
-Partition CONTENTS are all intact (Android slot A, iOS root, firmware, persist). dualboot/reboot-ios.sh
+Partition CONTENTS are all intact (Android slot A, iOS root, firmware, persist). GPT-only restore set (CRC-checked, NO partition data - the 64-sector backups also hold the start of partitions like xbl_b that copy-slot changed, so never write those whole): backup/gpt-restore-20261205/ (lun{0,1,2,4}-primary-lba0.bin + lun*-backup-lba*.bin, README.txt with exact LBAs). dualboot/reboot-ios.sh
 now refuses; GARNET.md warns. Lesson: never write A/B attributes alone on Qualcomm; use set_active/bootctl.
 
 **DUAL BOOT FIRST SWITCH (2026-12-05 09:28-09:50) - PHONE STUCK IN FASTBOOT (observed, investigating):**
