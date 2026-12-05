@@ -1,0 +1,160 @@
+garnet: GPU probe and display diagnostics off XNU's 8 MB io_submap (P1/P2 panics).
+
+Observed 2026-12-05 (RAM boot P2 = 1019 + kgpu=21, panic screen photographed by the user): step 3's
+map of GPU_CC (0x3d90000, 0xa000 -> 49152 bytes in 16K pages) panicked "kmem_alloc(<io_submap>,
+49152, 0x100021): failed with 3 @vm_kern.c:178" = KMEM_PERMANENT|PAGEABLE|NOFAIL, KERN_NO_SPACE:
+ml_io_map's permanent mappings come from io_submap (IO_MAP_SIZE 8 MB, osfmk/arm/io_map.c), and
+garnet's drivers had nearly filled it. P1's stop at "about to read cmd-db" (128K map right after
+GCC's 576K) was the same exhaustion, not the read: garnet's touch driver maps and reads cmd-db the
+same way on every boot (kunzite_touch.c, SN3 vote).
+- kunzite_adreno.c kg_map(): ml_io_map_unmappable(pa, size, VM_WIMG_IO) = kernel_map, same device
+  attributes, still kept for the whole boot. kgpu_db default back to 1 (read garnet's own cmd-db
+  through a device mapping); 0 = the built-in tables, 2 = cacheable copy. 1019's comments corrected.
+- SweetFramebuffer.cpp dispDiag (1016/1017, runs at start and at the first power request): the
+  1 MB apps-SMMU mapping (permanent, never released; on garnet the walk returns early at "translation
+  off") is now taken back after the SMMU part (moved into sweet_disp_smmu()); sweet_phys_rd64 maps
+  one page per read and takes it back.
+Checked: tools/xnu-cc.py with CI 47490156300's flags (system clang): 0 errors, no new warnings.
+
+diff --git a/bsd/dev/kunzite_adreno.c b/bsd/dev/kunzite_adreno.c
+index 004d965..7bb84db 100644
+--- a/bsd/dev/kunzite_adreno.c
++++ b/bsd/dev/kunzite_adreno.c
+@@ -566,7 +566,12 @@ kg_next(unsigned step, const char *what)
+ static vm_offset_t
+ kg_map(const char *name, uint32_t pa, uint32_t size)
+ {
+-	vm_offset_t va = ml_io_map(pa, size);
++	/*
++	 * garnet-1020: from kernel_map, not ml_io_map's permanent 8 MB io_submap, which garnet's drivers
++	 * had nearly filled: P1 (cmd-db, 128K) and P2 (GPU_CC, 48K) panicked in kmem_alloc(io_submap)
++	 * "failed with 3". Same device attributes (VM_WIMG_IO); still kept for the whole boot.
++	 */
++	vm_offset_t va = ml_io_map_unmappable(pa, size, VM_WIMG_IO);
+ 	if (va == 0) {
+ 		printf("SWEET KGPU: mapping %s %#x+%#x failed\n", name, pa, size);
+ 	}
+@@ -582,12 +587,11 @@ kg_onoff(uint32_t cbcr)
+ /* ---- step 1: GCC and the RPMh ARC resources ---- */
+ 
+ /*
+- * garnet-1019: cmd-db without touching it. On garnet a device-memory read of cmd-db (0x80860000)
+- * panicked the kernel (boot P1, 2026-12-05), where kunzite's read worked (boot #27). kgpu_db=0
+- * (the default) never reads it and uses kunzite's cmd-db, read on boots #27 and #38 (parrot RPMh:
+- * the same ARC level tables and BCMs are expected on SM7435); kgpu_db=1 maps it as device memory
+- * (kunzite's way); kgpu_db=2 maps it cacheable, as Linux's cmd-db.c memremap(WB) does, and copies
+- * it once into kernel memory, which the readers below then use.
++ * garnet-1019/1020: where cmd-db comes from (kgpu_db). 1 (default): mapped as device memory, as
++ * kunzite did and as garnet's touch driver does for its SN3 vote (1019 blamed this read for P1's
++ * panic; it was io_submap running full, see kg_map). 0: never read; kunzite's cmd-db as read on
++ * boots #27 and #38 stands in (parrot RPMh). 2: a cacheable mapping (Linux's memremap WB), copied
++ * once into kernel memory, which the readers below then use.
+  */
+ static const uint16_t kg_builtin_gfx[] = { 0, 56, 64, 128, 192, 224, 256, 320, 384, 416 };
+ static const uint16_t kg_builtin_cx[] = { 0, 16, 64, 128, 192, 224, 256, 288, 320, 336, 384, 400, 416, 432 };
+@@ -711,7 +715,7 @@ kg_step1(void)
+ 		return true;
+ 	}
+ 	if (kg.db_mode == 1) {
+-		kg_announce(1, "cmd-db at 0x80860000 through a device mapping (kgpu_db=1; this panicked garnet, P1)");
++		kg_announce(1, "cmd-db at 0x80860000 (gfx.lvl, cx.lvl, mx.lvl) through a device mapping (kgpu_db=1)");
+ 		kg.db = kg_map("cmd-db", KG_CMDDB_PA, KG_CMDDB_SIZE);
+ 	} else {
+ 		kg_announce(1, "cmd-db at 0x80860000 through a cacheable mapping, copied once (kgpu_db=2, Linux's memremap WB)");
+@@ -4693,7 +4697,7 @@ kg_thread(void *arg, wait_result_t result)
+ void
+ kunzite_adreno_init(void)
+ {
+-	int last = 0, delay_s = 60, pause_ms = 1500, hold_s = 5, keep = 0, keep_s = 0, report_s = 60, db = 0;
++	int last = 0, delay_s = 60, pause_ms = 1500, hold_s = 5, keep = 0, keep_s = 0, report_s = 60, db = 1;
+ 	thread_t thread;
+ 
+ 	if (kg.started || !PE_parse_boot_argn("kgpu", &last, sizeof(last)) || last <= 0) {
+@@ -4707,7 +4711,7 @@ kunzite_adreno_init(void)
+ 	(void)PE_parse_boot_argn("kgpu_keep_s", &keep_s, sizeof(keep_s));
+ 	(void)PE_parse_boot_argn("kgpu_keep_report", &report_s, sizeof(report_s));
+ 	(void)PE_parse_boot_argn("kgpu_db", &db, sizeof(db));
+-	kg.db_mode = db >= 0 && db <= 2 ? (unsigned)db : 0u;
++	kg.db_mode = db >= 0 && db <= 2 ? (unsigned)db : 1u;
+ 	kg.last = last > 24 ? 24u : (unsigned)last;
+ 	kg.delay_s = delay_s >= 0 && delay_s <= 600 ? (unsigned)delay_s : 60u;
+ 	kg.pause_ms = pause_ms >= 0 && pause_ms <= 10000 ? (unsigned)pause_ms : 1500u;
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index fb30b58..5a90c4a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -99,6 +99,10 @@ static void sweet_bl_log(const char *who, OSDictionary *d);
+ extern "C" void sweet_dcache_clean(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c */
+ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* (dc civac) */
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++/* garnet-1020: mappings that can be taken back (kernel_map), for the diagnostics */
++extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
++extern "C" void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
++#define SWEET_WIMG_IO   0x7u    /* VM_WIMG_IO (osfmk/arm/memory_types.h, not visible from IOKit) */
+ 
+ #if defined(SWEET)
+ #include <IOKit/IOService.h>
+@@ -1234,11 +1238,21 @@ AppleCLCD::dsiSend(const uint8_t hdr[4], const uint8_t *payload, uint32_t len)
+ #define SWEET_SMMU_SIZE         0x00100000u
+ #define SWEET_DISP_SID          0x800u
+ 
++/*
++ * garnet-1020: one word through a mapping that is taken back at once. ml_io_map's mappings are
++ * permanent and come from XNU's 8 MB io_submap; with garnet's drivers it ran full and the GPU
++ * probe's next map panicked (P1/P2, 2026-12-05).
++ */
+ static uint64_t
+ sweet_phys_rd64(uint64_t pa)
+ {
+-	vm_offset_t va = ml_io_map((vm_offset_t)(pa & ~0xfffull), 0x1000);
+-	return va ? *(volatile uint64_t *)(va + (pa & 0xff8u)) : ~0ull;
++	vm_offset_t va = ml_io_map_unmappable((vm_offset_t)(pa & ~0xfffull), 0x1000, SWEET_WIMG_IO);
++	if (va == 0) {
++		return ~0ull;
++	}
++	uint64_t v = *(volatile uint64_t *)(va + (pa & 0xff8u));
++	ml_io_unmap(va & ~(vm_offset_t)PAGE_MASK, PAGE_SIZE);
++	return v;
+ }
+ 
+ /* stage-1 AArch64 4K-granule walk; returns the output address or ~0 */
+@@ -1270,6 +1284,8 @@ sweet_smmu_walk(uint64_t ttbr, uint32_t tcr, uint64_t va, int *level_out)
+ 	return ~0ull;
+ }
+ 
++static void sweet_disp_smmu(vm_offset_t sm, uint64_t fphys);
++
+ void
+ AppleCLCD::dispDiag(void)
+ {
+@@ -1282,11 +1298,20 @@ AppleCLCD::dispDiag(void)
+ 	    dsi_rd(fDsi, 0x000), dsi_rd(fDsi, 0x004), dsi_rd(fDsi, 0x008), dsi_rd(fDsi, 0x00c),
+ 	    dsi_rd(fDsi, 0x03c), dsi_rd(fDsi, 0x048), dsi_rd(fDsi, 0x04c), dsi_rd(fDsi, 0x084),
+ 	    dsi_rd(fDsi, 0x110), dsi_rd(fDsi, 0x0c4));
+-	vm_offset_t sm = ml_io_map(SWEET_SMMU_PA, SWEET_SMMU_SIZE);
++	/* garnet-1020: taken back after the walk (it was a permanent io_submap mapping, 1 MB per call) */
++	vm_offset_t sm = ml_io_map_unmappable(SWEET_SMMU_PA, SWEET_SMMU_SIZE, SWEET_WIMG_IO);
+ 	if (!sm) {
+ 		IOLog("SWEET DISP: smmu map failed\n");
+ 		return;
+ 	}
++	sweet_disp_smmu(sm, (uint64_t)fPhys);
++	ml_io_unmap(sm, SWEET_SMMU_SIZE);
++}
++
++/* dispDiag's SMMU part: where the display's stream goes, and a walk of the splash's first and last page */
++static void
++sweet_disp_smmu(vm_offset_t sm, uint64_t fphys)
++{
+ 	uint32_t cr0 = *(volatile uint32_t *)(sm + 0x0), id0 = *(volatile uint32_t *)(sm + 0x20);
+ 	uint32_t id1 = *(volatile uint32_t *)(sm + 0x24);
+ 	uint32_t nsmr = id0 & 0xffu, ncb = id1 & 0xffu;
+@@ -1331,7 +1356,7 @@ AppleCLCD::dispDiag(void)
+ 		IOLog("SWEET DISP: CB%u translation off: DMA uses physical addresses\n", cb);
+ 		return;
+ 	}
+-	uint64_t probe[2] = { (uint64_t)fPhys, (uint64_t)fPhys + SWEET_FB_SPLASH_SIZE - 0x1000u };
++	uint64_t probe[2] = { fphys, fphys + SWEET_FB_SPLASH_SIZE - 0x1000u };
+ 	for (int i = 0; i < 2; i++) {
+ 		int lvl = -1;
+ 		uint64_t out = sweet_smmu_walk(ttbr0, tcr, probe[i], &lvl);

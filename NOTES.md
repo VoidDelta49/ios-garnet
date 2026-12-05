@@ -29,6 +29,27 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**P2 (2026-12-05 ~16:00, RAM boot shim/out/shim-boot-p2.img = g19 (CI 47495655794, 1018+1019) +
+garnet-ios-gpufw.adt + `kgpu=21 kgpu_delay=90 kgpu_hold=10`): PANIC AT STEP 3 - ROOT CAUSE FOUND
+(observed, panic screen photographed by the user).** Log backup/ios-boot-p2-20261205.log. Step 1
+GCC OK, cmd-db skipped (kgpu_db=0). **Step 2: speed bin 0xc6** (qfprom +0x118 0x18c000, +0x130
+0xc1800040, gaming bin 1 = kunzite's exact fuse words). Step 3 "about to read GPU_CC 0x3d90000" ->
+panic(cpu 0 caller 0xfffffe0007b27c40): "kmem_alloc(0xfffffe101c534c28, 49152, 0x100021): failed
+with 3 @vm_kern.c:178" (+ "handshake structure not initialized"), panicked thread tid 206 in
+kernel_task. 0x100021 = KMEM_PERMANENT|PAGEABLE|NOFAIL = ml_io_map's io_submap path; 3 =
+KERN_NO_SPACE; 49152 = GPU_CC's 0xa000 in 16K pages. **XNU's io_submap is only 8 MB (IO_MAP_SIZE,
+osfmk/arm/io_map.c) and every ml_io_map is permanent**; garnet's drivers nearly fill it (touch:
+apps SMMU 1 MB, TLMM 528K, GCC 448K, GPI1 384K, cmd-db 128K, RSC 64K...; 1016/1017 dispDiag: the
+apps SMMU 1 MB again at start AND at the first power request, never released). kunzite had none of
+those. **P1 was the same exhaustion, not the cmd-db read**: GCC 576K fit, cmd-db 128K did not
+(P2: GCC + QFPROM 16K fit, GPU_CC 48K did not) - and garnet's touch driver maps and reads cmd-db
+the same way every boot. 1019's premise was wrong (harmless: built-in tables = kunzite's).
+**xnu 1020** (local commit, not pushed): kg_map -> ml_io_map_unmappable(VM_WIMG_IO) (kernel_map);
+dispDiag's SMMU map and sweet_phys_rd64's pages are taken back after use; kgpu_db default back to
+1 (device read of garnet's own cmd-db). xnu-cc clean, applies on 1019. Other permanent maps checked:
+ft_spmi_write maps one SPMI channel page per call (IOVDD: once per boot), rh_db once: fine.
+Next: push 1020 (ask), CI -> g20 -> P2 again (same cmdline).
+
 **P1 = FIRST GPU PROBE ON GARNET (2026-12-05 15:23:40, RAM boot of shim-boot-p1.img, g18 + kgpu=11):
 KERNEL PANIC AT STEP 1's cmd-db READ (observed).** Log backup/ios-boot-p1-20261205.log. Slot a
 healthy before. iOS up normally (touch 1220x2712 polling). GPU thread: "steps 1..11", step 1 GCC
