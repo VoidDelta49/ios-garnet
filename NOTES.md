@@ -16,6 +16,15 @@
 - Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
   Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
 
+**BOOT MENU WORKS ON THE PHONE (2026-12-05, RAM boots of shim/out/chooser-stock-touch.img, nothing flashed):**
+Before: fastboot current-slot a, a bootable+successful (retry 6), b not successful, iosroot still present
+(0x10000FB000). M1/M2 11:48:27 `fastboot boot`: user saw the menu, left it -> 5 s timeout -> Android:
+HyperOS up (MTP on USB by 11:49:08). M3 11:51:51: user picked iOS -> XNU 1014 everyday payload, launchd
+from iosroot, touch up 11:52:40 (49 s; g15 46 s), FT3683G FW 0x37, no panic; live log
+backup/ios-boot-menu1-20261205.log. So the recovery (stock firmware, blank LUN4 data partitions) did not
+break iOS, and the in-place Android handoff works on Xiaomi's ABL. Next: user OK -> `fastboot flash boot_a`
+(restore = ROM images/boot.img), then cold-boot tests of both paths.
+
 **BOOT MENU BUILT (2026-12-05 ~12:30, commit b01cfc1, NOT yet run on the phone):** shim/menu.c +
 keys.c (SPMI key read moved out of HOLD) + start.S boot_linux + tools/mkchooser.py. Menu: Android / iOS /
 Fastboot / Power off; vol+/- move, power selects, Android after 5 s; bottom line shows img/dtb/initrd
