@@ -10,7 +10,7 @@ ROOT CAUSE of g7-g13: the SPI data moves as the QUP1 wrapper's SMMU stream 0x403
 maps GSI data buffers through the wrapper device); it needed an SMR (now joins the UFS identity CB2
 like 0x416). Working recipe = 1004-1013: GSI-only SE3 via static GPII 0 (dmas option 2), INTSET=1
 before commands, SN3 bus vote, SMMU routes for 0x416 AND 0x403, IOVDD = PM6150L GPIO3 high, LOCK TRE
-held, FT3683G v2 parser. Open: does the iOS UI react correctly (coordinate mapping/orientation),
+held, FT3683G v2 parser. USER CONFIRMED (2026-12-05): the iOS UI responds correctly to touch (taps/swipes land right). Open:
 multi-touch, whether the lock/self-test/pauses can be trimmed, IOVDD write by default (needs no
 boot-arg), touch start delay (45 s).
 
