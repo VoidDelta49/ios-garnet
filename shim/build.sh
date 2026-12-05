@@ -22,15 +22,15 @@ else
 	READELF=llvm-readelf; NM=llvm-nm; LDEXTRA=""
 	CFLAGS="$CFLAGS -fno-jump-tables -Wno-unused-command-line-argument"
 fi
-for f in start.S shim.c console.c mmu.c fdt.c loader.c ufs.c keys.c menu.c; do
+for f in start.S shim.c console.c mmu.c fdt.c loader.c ufs.c keys.c menu.c menuui.c; do
 	$CC $CFLAGS -c $f -o out/${f%.*}.o
 done
 # The image runs wherever ABL puts it with no relocation pass: only the
 # header's image_size (start.o, linked at 0) may be an absolute address.
-abs=$($READELF -r out/shim.o out/console.o out/mmu.o out/fdt.o out/loader.o out/ufs.o out/keys.o out/menu.o | grep -c ABS64 || true)
+abs=$($READELF -r out/shim.o out/console.o out/mmu.o out/fdt.o out/loader.o out/ufs.o out/keys.o out/menu.o out/menuui.o | grep -c ABS64 || true)
 [ "$abs" = 0 ] || { echo "error: $abs absolute relocations in C objects" >&2; exit 1; }
 $CC $CFLAGS -static -T shim.ld -Wl,--build-id=none $LDEXTRA -Wl,-N \
-	out/start.o out/shim.o out/console.o out/mmu.o out/fdt.o out/loader.o out/ufs.o out/keys.o out/menu.o -o out/shim.elf
+	out/start.o out/shim.o out/console.o out/mmu.o out/fdt.o out/loader.o out/ufs.o out/keys.o out/menu.o out/menuui.o -o out/shim.elf
 $OBJCOPY -O binary out/shim.elf out/Image
 # ABL copies the file; pad to image_size so .bss/stacks exist as zeroed bytes.
 size=$((16#$($NM out/shim.elf | awk '$3=="_end"{print $1}')))
@@ -52,4 +52,5 @@ ${MKBOOTIMG:-mkbootimg} --header_version 4 --kernel out/Image --ramdisk out/ramd
 	--cmdline "console=null garnet_ios_shim=1" -o out/shim-boot.img
 # Host render of the console layout.
 gcc -O1 -Wall -o out/host_test console.c host_test.c && ./out/host_test
+gcc -O2 -Wall -o out/host_menu console.c menuui.c host_menu.c && ./out/host_menu
 ls -l out/Image out/shim-boot.img
