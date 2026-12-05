@@ -1,5 +1,16 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g13 (2026-12-05 08:29:01, 1012 + IOVDD + sweettouchfailreboot=1, unattended tools/garnet-cycle.sh):
+CRASHDUMP at the TX doorbell (LOCK event yes, lock held).** Recovered without a button press: crashdump
+quick read (RST_STAT 03000000, FSM_STS 01110200, FSM_CTRL dd430000, DBG_EN 74080000, PMIC_PON
+c2 10 40 10 80 00 40 80) + Sahara RESET -> Android 59 s after the crash. Root (KernelSU su) only
+works ~90 s after boot_completed (log pull must wait). TZ diag log (IMEM 0x146AA720 -> 0x14696000)
+is encrypted; CD_* regions are code. **Root cause (strong):** Xiaomi spi-msm-geni maps GSI transfer
+DATA buffers via the QUP wrapper device = stream 0x403 (qupv3_1 iommus, fastmap); we routed only
+0x416 (TREs/events). g12 survived only because its GO never ran. **Patch 1013**: route 0x403 too.
+Compile env restored after the PC restart: scratchpad bt/ = CI run 47453082966 xnu-buildtree,
+cc.sh/args2.txt from that run's clang line (780 warnings / 0 errors on 1012 = same as before).
+
 **BOOT g12 (2026-12-04 21:39:08, 1011 + IOVDD, RAM only, unattended gcycle.sh): NO RESET (first time).**
 Live log backup/ios-boot-g12-20261204.log. Self-test: LOCK event yes in 1 us (tx rp +0x10, ev rp +0x10),
 UNLOCK event yes, CONFIG0 alone event yes -> GPI memory round trip through Gunyah's vSMMU (stream 0x416

@@ -1,0 +1,54 @@
+garnet: route the QUP1 wrapper's SMMU stream 0x403 - it carries the SPI data. Boot g13 (1012, 2026-12-05
+08:29): LOCK event yes and the lock held, then the SoC reset at the first TX doorbell again (crashdump,
+RST_STAT 0x3, PMIC_PON c2 10 40 10 80 00 40 80; recovered unattended in 59 s). So g12 survived only
+because its GO never ran, and the lock is not it. Everything that worked (TRE fetch, event write,
+LOCK, CONFIG0) uses gpi_dma1's stream 0x416. Xiaomi's spi-msm-geni.c (garnet-t-oss) in GSI mode:
+spi_geni_prepare_message() -> spi_geni_map_buf() -> geni_se_iommu_map_buf(mas->wrapper_dev, ...) for
+every transfer's TX and RX buffers, i.e. the data is DMA'd as the QUP wrapper's stream
+(qupv3_1_geni_se@ac0000 iommus <&apps_smmu 0x403 0x0>, qcom,iommu-dma "fastmap", IOVA 1-1.25 GiB).
+0x403 never had an SMR -> unmatched stream under Gunyah's vSMMU at the first data beat = the reset
+g7-g11 and g13 hit at GO [guess, strong; it fits every boot].
+- gpi_init: after 0x416, give 0x403 the same route (joins the UFS identity CB2); stop if it fails.
+Checked: compiles with CI's exact flags (no errors, 780 warnings as 1012). Not booted yet.
+
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -763,6 +763,16 @@
+ #define SMMU_SID_GPI1    0x416u          /* gpi_dma1 iommus */
+ #define SMMU_SID_UFS     0x020u          /* ufshc iommus (works with physical addresses) */
+ /*
++ * garnet-1013: the QUP1 wrapper's own stream (qupv3_1_geni_se@ac0000 iommus <&apps_smmu 0x403 0>,
++ * "fastmap", IOVA window 1-1.25 GiB). In GSI mode Xiaomi's spi-msm-geni prepare_message() maps
++ * every transfer's TX/RX DATA buffers through the wrapper device (spi_geni_map_buf ->
++ * geni_se_iommu_map_buf(mas->wrapper_dev, ...)); only TREs and events live in gpi_dma1's rings
++ * (0x416). So at GO the data moves as stream 0x403 - which had no SMR: an unmatched stream under
++ * Gunyah's virtual SMMU = the reset g7-g11 and g13 saw at the first GO (g12's GO never ran; the
++ * LOCK/CONFIG0 self-test only used 0x416 and passed).
++ */
++#define SMMU_SID_QUP1    0x403u
++/*
+  * garnet-1007: Android's FDT limits HLOS to qcom,num-smr-override 120 and
+  * qcom,num-context-banks-override 78 (ID0/ID1 say more; the rest are not ours):
+  * never read or write past them.
+@@ -1013,7 +1023,7 @@
+ 		 * stream 0x416 is unmatched and faults. Default since 1007: give it an identity
+ 		 * context bank (sweettouchsmmu=2; 1 = read only; 0 = leave the SMMU alone).
+ 		 */
+-		kt_step("apps SMMU route for GPI stream 0x416 (read, then identity CB)");
++		kt_step("apps SMMU routes for GPI stream 0x416 and QUP1 wrapper stream 0x403");
+ 		int r = kt_smmu_route(SMMU_SID_UFS, "ufs", false);     /* comparison only */
+ 		(void)r;
+ 		r = kt_smmu_route(SMMU_SID_GPI1, "gpi1", kg.smmu >= 2);
+@@ -1021,6 +1031,12 @@
+ 			printf("SWEET TOUCH: gpi: stream %#x has no physical route (%d); stopping\n", SMMU_SID_GPI1, r);
+ 			return false;
+ 		}
++		r = kt_smmu_route(SMMU_SID_QUP1, "qup1 wrapper (data)", kg.smmu >= 2);
++		if (r != 1) {
++			printf("SWEET TOUCH: gpi: stream %#x (QUP1 wrapper, carries the SPI data) has no physical route (%d); stopping\n",
++			    SMMU_SID_QUP1, r);
++			return false;
++		}
+ 	} else {
+ 		printf("SWEET TOUCH: gpi: apps SMMU not touched (sweettouchsmmu=0); the first transfer will fault if stream %#x has no route\n", SMMU_SID_GPI1);
+ 	}

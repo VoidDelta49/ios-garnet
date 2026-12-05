@@ -76,13 +76,14 @@ recover_android() {
 		[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
 		sleep 2
 	done
-	sleep 5
+	for i in $(seq 60); do adb shell su -c id 2>/dev/null | grep -q "uid=0" && break; sleep 3; done   # KernelSU is late
 	tools/sweet-log-pull.sh "$RING" 2>&1 | tail -1
 	say "phone back in Android"
 }
 
 boot() {
 	local i m f1 f2 f3 res
+	lpid=
 	[ -f "shim/out/shim-boot-g$N.img" ] || { say "no shim/out/shim-boot-g$N.img"; exit 7; }
 	nmcli -g NAME connection show | grep -qx sweet-usbnet-tmp || nmcli connection add save no type ethernet \
 		con-name sweet-usbnet-tmp ifname '*' ethernet.mac-address 02:00:5e:77:ee:01 ipv4.method manual \
@@ -96,8 +97,8 @@ f = open(sys.argv[1], "ab")
 while True:
     d, _ = s.recvfrom(65535); f.write(d); f.flush()
 ' "$LOG" &
-	local lpid=$!
-	trap 'kill $lpid 2>/dev/null' EXIT
+	lpid=$!
+	trap '[ -n "$lpid" ] && kill $lpid 2>/dev/null' EXIT
 	say "waiting for the phone in Android or fastboot"
 	for i in $(seq 900); do
 		m=$(phone_mode)
