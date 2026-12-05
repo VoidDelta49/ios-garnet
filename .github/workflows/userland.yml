@@ -72,7 +72,7 @@ jobs:
           for f in $(find $D -type f); do
             echo "== $f"; otool -L "$f" | tail -n +2; codesign -dv "$f" 2>&1 | grep -E "Identifier|Signature" || true
           done
-          (cd $D && find . -type f | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
+          (cd $D && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > ../SHA256SUMS.tmp && mv ../SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
           git rev-parse HEAD > $D/COMMIT
 
       - uses: actions/upload-artifact@v4

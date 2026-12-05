@@ -29,6 +29,32 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**P1 = FIRST GPU PROBE ON GARNET (2026-12-05 15:23:40, RAM boot of shim-boot-p1.img, g18 + kgpu=11):
+KERNEL PANIC AT STEP 1's cmd-db READ (observed).** Log backup/ios-boot-p1-20261205.log. Slot a
+healthy before. iOS up normally (touch 1220x2712 polling). GPU thread: "steps 1..11", step 1 GCC
+read OK: gpu_cfg_ahb 0x9 (on), memnoc_gfx 0x80000003, snoc_dvm_gfx 0x80000001, vote 0x60257f
+(= kunzite boot #27 exactly). Then "1 about to read cmd-db at 0x80860000" (device mapping via
+ml_io_map, 32-bit read) = LAST LINE ~15:25:5x; no ping, iOS USB gadget 1209:0001 still enumerated,
+no crashdump; user: "it kernel panicked I think". Panic text/ESR not seen yet (ask for a photo next
+time: ESR/FAR tell stage-2/XPU external abort from an XNU mapping fault). kunzite read the same
+address the same way fine (boot #27). [guess] garnet's Gunyah/XPU refuses an HLOS device-type read
+of the AOP cmd-db region (Linux maps it cacheable, cmd-db.c memremap WB). Steps 2-11 never ran:
+speed bin still unknown.
+**xnu 1019** (written, local commit, not pushed): `kgpu_db` = 0 (default) never touch cmd-db, use
+kunzite's cmd-db values (#27/#38: gfx.lvl 0 56 64 128 192 224 256 320 384 416; cx.lvl 0 16 64 128
+192 224 256 288 320 336 384 400 416 432; mx.lvl 0 16 56 64 128 192 224 256 288 320 336 384 400 416
+432; SH0 0x50004/4200000/64/vcd1, MC0 0x50000/3200000/16/0, ACV 0x5004c/1/0/11, CN0
+0x50030/140000/4/5); 1 = old device map; 2 = cacheable map (VM_WIMG_COPYBACK) copied once. xnu-cc
+clean, applies on 1018. [open] step 12 writes the zap header into 0xdff00000 through an uncached
+mapping: Android RAM, so [guess] fine, but it is the next low-DDR access to watch.
+CI: xnu run 47493888305 (1018) FAILED on infrastructure: blacktop's build fetches BearSSL from
+www.bearssl.org -> HTTP 502 (not our code). userland run 47493927658 SUCCESS: artifact in
+userland/gpu/out/ci/ (ignored): libOSMesa.8.dylib 14962288 B, libtopaz-gl 420464, libtopaz-inject
+71552, topaz/bin/backboardd 69680, usr/libexec/backboardd.way1 69680, tools/eagl-check 88544,
+tools/kunzite-agent 90528; all hashes OK (the SHA256SUMS line hashed itself: workflow fixed).
+Next: push 1019 (ask), xnu CI -> g19 -> P1b = g19 + garnet-ios-gpufw.adt + `kgpu=11` (cmd-db
+skipped) -> speed bin, PLLs, SMMU, TZ PAS 13; then kgpu=21.
+
 **GPU STATUS (2026-12-05 15:25) - prepared, nothing pushed, P1 not booted yet:**
 - P1 image shim/out/shim-boot-p1.img (sha f5e931bf..., boots iOS directly, no menu) = g18 kernel
   (xnu/out-g18) + garnet-ios.adt + g18d cmdline + `kgpu=11 kgpu_delay=90 kgpu_hold=10`. Watcher
