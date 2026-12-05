@@ -23,6 +23,7 @@ void boot_linux(uintptr_t entry, uintptr_t dtb) __attribute__((noreturn));
 #define SZ_2M			0x200000UL
 #define IMEM_RESTART_REASON	0x146aa65cUL	/* same as shim.c: reason read by ABL */
 #define RESTART_BOOTLOADER	0x77665500U
+#define RESTART_RECOVERY	0x77665502U	/* ABL RECOVERY_MODE; IMEM path unverified on garnet */
 #define PSCI_SYSTEM_OFF		0x84000008UL
 #define PSCI_SYSTEM_RESET	0x84000009UL
 
@@ -195,6 +196,10 @@ void menu_run(uintptr_t dtb)
 	switch (sel) {
 	case MENU_ANDROID:
 		boot_android(dtb);
+	case MENU_RECOVERY:
+		ui_status("Restarting to recovery", 0);
+		*(volatile uint32_t *)IMEM_RESTART_REASON = RESTART_RECOVERY;
+		psci(PSCI_SYSTEM_RESET);
 	case MENU_FASTBOOT:
 		ui_status("Restarting to fastboot", 0);
 		*(volatile uint32_t *)IMEM_RESTART_REASON = RESTART_BOOTLOADER;

@@ -29,13 +29,13 @@
 /* layout (1220 x 2712 portrait) */
 #define CARD_X		70
 #define CARD_W		(FB_W - 2 * CARD_X)
-#define CARD_H		200
+#define CARD_H		190
 #define CARD_R		48
-#define CARD_GAP	32
-#define HEAD_Y		600
-#define CARD_Y0		(HEAD_Y + 400)
+#define CARD_GAP	28
+#define HEAD_Y		540
+#define CARD_Y0		(HEAD_Y + 360)
 #define BORDER		4
-#define ICON_D		112
+#define ICON_D		116
 #define FOOT_Y		(CARD_Y0 + MENU_NITEMS * (CARD_H + CARD_GAP) + 40)
 #define BAR_W		560
 #define BAR_H		12
@@ -165,6 +165,7 @@ static const char *item_name(int i)
 	switch (i) {
 	case MENU_ANDROID: return "Android";
 	case MENU_IOS: return "iOS";
+	case MENU_RECOVERY: return "Recovery";
 	case MENU_FASTBOOT: return "Fastboot";
 	default: return "Power off";
 	}
@@ -175,18 +176,9 @@ static const char *item_sub(int i)
 	switch (i) {
 	case MENU_ANDROID: return "Default system";
 	case MENU_IOS: return "iOS 16, experimental";
+	case MENU_RECOVERY: return "Android recovery";
 	case MENU_FASTBOOT: return "Bootloader and flashing";
 	default: return "Shut the phone down";
-	}
-}
-
-static const char *item_icon(int i)
-{
-	switch (i) {
-	case MENU_ANDROID: return "A";
-	case MENU_IOS: return "i";
-	case MENU_FASTBOOT: return "F";
-	default: return "P";
 	}
 }
 
@@ -195,9 +187,25 @@ static uint32_t item_color(int i)
 	switch (i) {
 	case MENU_ANDROID: return 0x3ddc84U;
 	case MENU_IOS: return 0xe6e8eeU;
-	case MENU_FASTBOOT: return 0xffa94dU;
+	case MENU_RECOVERY: return 0xb69cffU;
+	case MENU_FASTBOOT: return 0xffb454U;
 	default: return 0xff6b6bU;
 	}
+}
+
+/* Icon glyph (aaicons, same order as the menu) centred at cx, cy. */
+static void icon(int i, int cx, int cy, uint32_t fg, uint32_t bg)
+{
+	const struct aaicon *ic = &aaicons[i];
+	const uint8_t *d = aafont_data + ic->off;
+	int stride = (ic->w + 1) / 2, x0 = cx - ic->w / 2, y0 = cy - ic->h / 2;
+	for (int gy = 0; gy < ic->h; gy++)
+		for (int gx = 0; gx < ic->w; gx++) {
+			uint8_t v = d[gy * stride + gx / 2];
+			uint32_t a = gx & 1 ? v & 0xf : v >> 4;
+			if (a)
+				put(x0 + gx, y0 + gy, a == 15 ? fg : mix(fg, bg, a, 15));
+		}
 }
 
 void ui_page(void)
@@ -219,17 +227,15 @@ static void card(int i, int sel)
 	} else {
 		rrect(CARD_X, y, CARD_W, CARD_H, CARD_R, fill, BG_PAGE);
 	}
-	/* icon: coloured circle with a dark initial */
-	int ix = CARD_X + 44, iy = y + (CARD_H - ICON_D) / 2;
-	uint32_t ic = item_color(i);
-	rrect(ix, iy, ICON_D, ICON_D, ICON_D / 2, ic, fill);
-	const char *l = item_icon(i);
-	text(AA_ITEM, ix + (ICON_D - text_w(AA_ITEM, l, 0)) / 2, iy + (ICON_D - aafonts[AA_ITEM].h) / 2 + 2,
-	     l, 0x0b0d12U, ic, 0);
+	/* icon: tinted circle, glyph in the item colour */
+	int ix = CARD_X + 40, iy = y + (CARD_H - ICON_D) / 2;
+	uint32_t ic = item_color(i), tint = mix(ic, fill, sel ? 60 : 44, 256);
+	rrect(ix, iy, ICON_D, ICON_D, ICON_D / 2, tint, fill);
+	icon(i, ix + ICON_D / 2, iy + ICON_D / 2, ic, tint);
 	/* name + subtitle */
 	int tx = ix + ICON_D + 40;
-	text(AA_ITEM, tx, y + 26, item_name(i), C_TEXT, fill, 0);
-	text(AA_SMALL, tx + 2, y + 26 + 84, item_sub(i), sel ? 0xb4c3e6U : C_TEXT2, fill, 0);
+	text(AA_ITEM, tx, y + 20, item_name(i), C_TEXT, fill, 0);
+	text(AA_SMALL, tx + 2, y + 20 + 84, item_sub(i), sel ? 0xb4c3e6U : C_TEXT2, fill, 0);
 	/* chevron */
 	text(AA_ITEM, CARD_X + CARD_W - 76, y + (CARD_H - aafonts[AA_ITEM].h) / 2 - 2, ">",
 	     sel ? C_ACCENT : C_TEXT3, fill, 0);

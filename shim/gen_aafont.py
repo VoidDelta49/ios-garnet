@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate aafont.h: anti-aliased ASCII fonts (4 bits/pixel) for the boot menu.
+"""Generate aafont.h: anti-aliased ASCII fonts + menu icons (4 bits/pixel) for the boot menu.
 
   python3 gen_aafont.py > aafont.h      (needs ImageMagick 7 `magick` + Noto Sans)
 
@@ -22,6 +22,17 @@ FONTS = [
     ("AA_SMALL", "NotoSans-Regular.ttf", 36),
 ]
 CHARS = [chr(c) for c in range(0x20, 0x7f)]
+# Boot menu icons: Material Design glyphs from the Nerd Font build of Meslo
+# (Material Design Icons, Apache-2.0). Order = menu order (menuui.h).
+ICONFONT = "/usr/share/fonts/TTF/MesloLGMNerdFontPropo-Regular.ttf"
+ICONSIZE = 72
+ICONS = [
+    ("AAICON_ANDROID", 0xF0032),	# md-android
+    ("AAICON_IOS", 0xF011C),		# md-cellphone (generic: no Apple marks in the repo)
+    ("AAICON_RECOVERY", 0xF05B7),	# md-wrench
+    ("AAICON_FASTBOOT", 0xF0241),	# md-flash
+    ("AAICON_OFF", 0xF0425),		# md-power
+]
 MET = re.compile(r"Metrics: text: .*?; width: [\d.]+; height: [\d.]+; ascent: ([-\d.]+); "
                  r"descent: ([-\d.]+);.*?origin: ([-\d.]+),")
 
@@ -80,7 +91,35 @@ def main():
         fonts.append((name, h, base, glyphs))
         print(f"{name}: {file} {size}px h={h} base={base}", file=sys.stderr)
 
+    # icons: cropped in both directions, drawn centred
+    icons = []
+    for name, cp in ICONS:
+        open(txt, "w").write(chr(cp))
+        _, _, adv = metrics(ICONFONT, ICONSIZE, txt)
+        w = h = ICONSIZE * 2
+        px = render(ICONFONT, ICONSIZE, txt, w, h, ICONSIZE // 2, ICONSIZE * 3 // 2)
+        cols = [x for x in range(w) if any(px[y * w + x] for y in range(h))]
+        rows = [y for y in range(h) if any(px[y * w + x] for x in range(w))]
+        if not cols:
+            sys.exit(f"icon {name} U+{cp:X} renders empty: font missing?")
+        l, r, t, b = cols[0], cols[-1], rows[0], rows[-1]
+        off = len(data)
+        for y in range(t, b + 1):
+            row = [px[y * w + x] >> 4 for x in range(l, r + 1)]
+            if len(row) & 1:
+                row.append(0)
+            data += bytes(row[i] << 4 | row[i + 1] for i in range(0, len(row), 2))
+        icons.append((name, off, r - l + 1, b - t + 1))
+        print(f"{name}: U+{cp:X} {r - l + 1}x{b - t + 1}", file=sys.stderr)
+
     out.append("enum { " + ", ".join(n for n, *_ in fonts) + " };")
+    out.append("enum { " + ", ".join(n for n, *_ in icons) + ", AAICON_N };")
+    out.append("")
+    out.append("struct aaicon { uint32_t off; uint16_t w, h; };")
+    out.append("static const struct aaicon aaicons[AAICON_N] = {")
+    for name, off, w, h in icons:
+        out.append(f"\t[{name}] = {{ {off}, {w}, {h} }},")
+    out.append("};")
     out.append("")
     out.append("static const struct aafont aafonts[] = {")
     for name, h, base, glyphs in fonts:
