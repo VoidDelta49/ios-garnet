@@ -24,6 +24,19 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**g18 = 1017: REAL PANEL POWER WORKS (2026-12-05 14:54-15:00, RAM boots, USB log):**
+SWEET DISP (g18, first power request): iobmd fDsiBuf = 0x9047cc000 (ABOVE 4 GiB -> confirms g16b: the
+32-bit DMA address would have been 0x047cc000); DSI0 hw 0x20060000 ctrl 0x1f7 status 0x2008 vid
+0x11111210 cmd_dma 0x14000000 dma_addr 0xfc89f000 (ABL's last packet) trig 0x80000004; apps SMMU sid
+0x800 -> SMR3 0x84020800, S2CR 0x3 -> CB3 SCTLR 0xe0 (M=0): translation OFF = the display's DMA uses
+physical addresses (any < 4 GiB buffer works). g18 default (no sweetdcs): smooth fade -> user "smooth,
+wakes fine". g18d (+ sweetdcs=1, packets at splash tail 0xbaaff000): off = "panel level" ramp 0x114 ..
+0x3d "done", "panel display off: done", black; on = "panel display on: done" + level back. USER: dims
+smoothly, goes fully off, wakes at normal brightness. Images: shim/out/chooser-stock-g18.img (sha
+abe01f5b, fade only), shim/out/chooser-stock-g18d.img (sha aec30818, + sweetdcs=1). boot_a still g16.
+Next: brightness slider = CoreBrightness needs the backlight service (sweetbl=1; topaz warned its
+digital dimming filter was too slow for the CPU renderer) -> test; then everyday = g18d (+sweetbl?).
+
 **g17 = 1016 TESTED (2026-12-05 14:33-14:37, RAM boots, log backup/ios-boot-apps1-20261205.log):**
 g17a (no sweetfb_stayon, no sweetdcs): boot-time "power request off from backboardd" -> "off: filling
 black" -> "off: black"; Power -> "power request on" (+ "panel level 0x133: NO DONE" = no packet buffer,
