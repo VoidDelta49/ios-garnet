@@ -24,6 +24,21 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**g17 = 1016 TESTED (2026-12-05 14:33-14:37, RAM boots, log backup/ios-boot-apps1-20261205.log):**
+g17a (no sweetfb_stayon, no sweetdcs): boot-time "power request off from backboardd" -> "off: filling
+black" -> "off: black"; Power -> "power request on" (+ "panel level 0x133: NO DONE" = no packet buffer,
+expected) -> lock screen; Power -> off -> black. NO HANG; user: works as expected. g17f (+
+sweetfb_offfill=0 = old in-place fade): also no hang, boot-time off/on and Power off/on clean; user:
+fade "slow / choppy". So the fade was NOT g16b's hang; [strong guess] g16b hung in the DSI command
+DMA from fDsiBuf (allocated above 4 GiB, address truncated to 32 bits): its log lacks the "panel level 0:
+NO DONE" line a missing buffer prints at once. SWEET DISP/DCS-packet lines are NOT in the USB log
+(start() runs before USB is up) -> 1017 repeats them at the first power request.
+**xnu 1017 (commit 0d96c32, CI 47490156300):** sweetfb_offmode 0 (default) = smooth fade (snapshot the
+write-combined frame once into a cached buffer, 12 write-only steps, black), 1 = black, 2 = old fade;
+with sweetdcs=1: brightness ramp (10 steps ~25 ms) + DCS 0x28 before the frame goes black, on = redraw,
+50 ms, 0x29, level back. Next: g18 RAM boot without stayon -> read SWEET DISP (is the splash tail
+0xbaaff000 mapped for sid 0x800?) + judge the fade; then sweetdcs=1 only if mapped.
+
 **DISPLAY POWER WORK (2026-12-05 ~14:30), xnu 1016, CI 47488229460 (commit 4ae68ae), not booted yet:**
 Garnet panel (live FDT; /chosen msm_drm.dsi_display0): qcom,mdss_dsi_n16_36_0d_0a_dsc_vid = Xiaomi
 "36 0d 0a" OLED, video mode, DSC, DSI0 0xae94000 (same as kunzite). off = DCS 05 28 (21 ms) + 05 10
