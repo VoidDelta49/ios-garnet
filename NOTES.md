@@ -13,8 +13,14 @@
 - Rules from today: iOS testing only via `fastboot boot` (RAM). `reboot-ios` is disabled for good;
   never write A/B slot attributes alone on Qualcomm (ABL ValidateSlotGuids/SwitchPtnSlots - see
   "DUAL BOOT SOFT-BRICK" below). Never `fastboot flash partition:N` unless erasing that LUN is intended.
-- Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
-  Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
+- **DUAL BOOT = BOOT MENU, FLASHED (2026-12-05 12:13):** boot_a = shim/out/chooser-stock-touch.img
+  (sha256 7cddaa06..., copy backup/boot-menu/boot_a-menu-20261205.img; user OK). Menu at every power-on:
+  Android (5 s default) / iOS / Recovery / Fastboot / Power off. Cold boot 12:13:43 -> Android up 12:14:21
+  via the timeout. No GPT/slot writes. RESTORE stock: Power+Vol-down -> `fastboot flash boot_a
+  ../garnet_global_images_OS3.0.304.0.WNRMIXM_16.0/images/boot.img`.
+- crDroid later: install it, then `tools/mkchooser.py shim/out/Image-touch-menu <crDroid/KernelSU boot.img>
+  OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
+  New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
 **BOOT MENU v2 (2026-12-05 ~12:10, RAM boots only, image shim/out/chooser-stock-touch.img sha 7cddaa06...):**
 Modern UI (menuui.c: gradient, rounded cards, anti-aliased Noto Sans + Material icons from aafont.h,
