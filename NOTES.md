@@ -1,5 +1,19 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**BOOT g14 (2026-12-05 08:54:28, 1013 + IOVDD + failreboot, unattended): TOUCH WORKS (observed).**
+Live log backup/ios-boot-g14-20261205.log. LOCK event yes, lock held; "gpi: first transfer OK (len 10,
+rx 01 01 01 01)"; "FT probe 0: id(a3)=0x56 id2(9f)=0x72 fw(a6)=0x37" (= Android's chip id 0x5672,
+FW 37); "FT3683G probe err=0"; "irq98 edge latch: intr-cfg 0xe2 -> 0xfa"; polling every 8 ms. User
+touches: protocol v2 reports (byte1 0x21 = type 2, 1 finger), e.g. "down id=0 at 592,2711 ... up id=0
+at 499,2029" (swipe up from the bottom), "down 895,1535 -> up 79,1446", "down 299,1529 -> up 916,1632".
+ROOT CAUSE of g7-g13: the SPI data moves as the QUP1 wrapper's SMMU stream 0x403 (Xiaomi spi-msm-geni
+maps GSI data buffers through the wrapper device); it needed an SMR (now joins the UFS identity CB2
+like 0x416). Working recipe = 1004-1013: GSI-only SE3 via static GPII 0 (dmas option 2), INTSET=1
+before commands, SN3 bus vote, SMMU routes for 0x416 AND 0x403, IOVDD = PM6150L GPIO3 high, LOCK TRE
+held, FT3683G v2 parser. Open: does the iOS UI react correctly (coordinate mapping/orientation),
+multi-touch, whether the lock/self-test/pauses can be trimmed, IOVDD write by default (needs no
+boot-arg), touch start delay (45 s).
+
 **BOOT g13 (2026-12-05 08:29:01, 1012 + IOVDD + sweettouchfailreboot=1, unattended tools/garnet-cycle.sh):
 CRASHDUMP at the TX doorbell (LOCK event yes, lock held).** Recovered without a button press: crashdump
 quick read (RST_STAT 03000000, FSM_STS 01110200, FSM_CTRL dd430000, DBG_EN 74080000, PMIC_PON
