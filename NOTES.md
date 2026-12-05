@@ -24,6 +24,24 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**DISPLAY POWER WORK (2026-12-05 ~14:30), xnu 1016, CI 47488229460 (commit 4ae68ae), not booted yet:**
+Garnet panel (live FDT; /chosen msm_drm.dsi_display0): qcom,mdss_dsi_n16_36_0d_0a_dsc_vid = Xiaomi
+"36 0d 0a" OLED, video mode, DSC, DSI0 0xae94000 (same as kunzite). off = DCS 05 28 (21 ms) + 05 10
+(120 ms); on = long vendor init; brightness = 39 51 HI LO (bl-inverted-dbv -> MSB first), DBV 8..0x7ff,
+HBM to 0xfff; nolp = 51 00 00. Display SMMU: smmu_sde_unsec iommus <0x800 0x402> (= the preserved
+handoff SMR, earlymap); splash = cont_splash_region 0xb8000000 + 0x2b00000.
+Findings: garnet XNU RAM is all > 4 GiB (ADT dram-base 0x900000000, size 0x17ff00000), so fDsiBuf
+(< 4 GiB mask) never gives a usable DSI DMA address (register is 32 bits) -> no DCS ever reached the
+garnet panel (no "SWEET FB: panel" line in any garnet log; brightness never sent). g16b's hang came
+at iOS's first display-off; that path ran the in-place 7-pass fade of the uncached splash frame
+(fVig0/fFlip/fFadeOrig are NULL on garnet). Not proven which step hung.
+1016: off = one black fill (sweetfb_offfill=0 = old fade), power requests logged on entry; DCS only
+with sweetdcs=1 (packet in the splash tail page 0xbaaff000, device mapping), 0x28/0x29 (+0x10/0x11
+with sweetdcs_sleep=1); read-only "SWEET DISP:" diag at start (DSI0 cmd regs, SMMU route of sid
+0x800 + table walk of 0xb8000000 and 0xbaaff000). Test plan: T1 = g17 minus sweetfb_stayon, no
+sweetdcs (lock -> black fill, wake -> redraw; read SWEET DISP lines); T2 only if the walk shows the
+tail page mapped: + sweetdcs=1 (expect "panel display off/on: done", "panel level ..: done").
+
 **COMBO FIXED (2026-12-05 13:57-14:10):** user OK -> `fastboot flash iosroot
 backup/iosroot-patches/launchd-capture-off.simg` 13:56:59 OKAY (8 KB, 0.001 s). research/ios16-root.img got
 the same 2 blocks (asserted the old bytes first) so it still equals the phone. RAM boot g16s 13:57:06:
