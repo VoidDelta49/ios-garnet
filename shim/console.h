@@ -27,3 +27,6 @@ int con_text_cols(int scale);
 int con_text_rows(int scale);
 void con_text_begin(uint32_t bg);
 void con_text_line(const char *s, int n, int scale, uint32_t fg);
+
+/* full-width band with centred text at pixel row y; returns the next free y */
+int con_band(int y, const char *s, int scale, uint32_t fg, uint32_t bg);

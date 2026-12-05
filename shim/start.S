@@ -39,6 +39,24 @@ _start:
 3:	wfe
 	b	3b
 
+/*
+ * boot_linux(entry, dtb): hand over to an arm64 Linux Image the way ABL would
+ * (boot menu, menu.c): MMU and D-cache are still off, x0 = DTB, x1-x3 = 0.
+ */
+	.globl boot_linux
+boot_linux:
+	msr	daifset, #0xf
+	mov	x19, x0
+	mov	x0, x1
+	mov	x1, xzr
+	mov	x2, xzr
+	mov	x3, xzr
+	dsb	sy
+	ic	iallu
+	dsb	sy
+	isb
+	br	x19
+
 /* PSCI CPU_ON target. x0 = context id = cpu index (1..7). */
 	.globl secondary_entry
 secondary_entry:

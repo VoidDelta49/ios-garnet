@@ -11,6 +11,7 @@
 #include "mmu.h"
 #include "loader.h"
 #include "ufs.h"
+#include "menu.h"
 
 #define IMEM_RESTART_REASON	0x146aa65cUL	/* qcom,msm-imem@146aa000 restart_reason@65c (live FDT) */
 #define RESTART_BOOTLOADER	0x77665500U
@@ -118,90 +119,23 @@ static void __attribute__((noreturn)) reset(unsigned after_s)
 		__asm__ volatile("wfe");
 }
 
+#include "keys.h"
+
 #ifdef SHIM_HOLD
-/*
- * HOLD exit keys, read only (the kernel's bsd/dev/sweet_keys.c, kunzite == garnet
- * live FDT): PMIC arbiter v7 at spmi@c42d000 (cnfg 0xc42d000, core 0xc400000,
- * obsrvr 0xc440000, EE 0). Power/Volume-down = PMK8350 (SID 0) PON_HLOS RT_STS
- * 0x1310 bits 7/6; Volume-up = PM6450 (SID 1) GPIO1 RT_STS 0x8810 bit 0, active
- * low. The only write is the observer channel's EXT_READL command.
- *
- * Why: a long Power press (or Power+VolDown) while the shim parked was a hard
- * PMIC reset, and the garnet came up in Xiaomi's crashdump mode (2026-12-03).
- * A short press now ends the hold with the same PSCI SYSTEM_RESET the 3-minute
- * build uses, which returned to Android.
- */
-#define HK_CORE		0x0c400000UL
-#define HK_OBS		0x0c440000UL
-#define HK_CNFG		0x0c42d000UL
-#define HK_NO_APID	0xffffU
-
-static uint32_t hk_rd(uintptr_t a)
-{
-	uint32_t v = rd32(a);
-	__asm__ volatile("dmb oshld" ::: "memory");
-	return v;
-}
-
-static uint32_t hk_find_apid(uint32_t ppid, uint32_t count)
-{
-	uint32_t found = HK_NO_APID;
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t map = hk_rd(HK_CORE + 0x2000 + 4 * i);
-		if (map == 0 || ((map >> 8) & 0xfff) != ppid)
-			continue;
-		if (found == HK_NO_APID || (hk_rd(HK_CNFG + 4 * i) & 7) == 0)
-			found = i;
-	}
-	return found;
-}
-
-static int hk_read(uint32_t apid, uint32_t addr, uint8_t *out)
-{
-	if (apid == HK_NO_APID)
-		return 0;
-	uintptr_t ch = HK_OBS + 0x20 * apid;
-	__asm__ volatile("dmb oshst" ::: "memory");
-	wr32(ch, (1U << 27) | ((addr & 0xff) << 4));	/* EXT_READL, 1 byte */
-	__asm__ volatile("dsb osh" ::: "memory");
-	for (int i = 0; i < 1000; i++) {
-		uint32_t st = hk_rd(ch + 0x08);
-		if (st & 1) {
-			if (st & 0x0e)
-				return 0;
-			*out = (uint8_t)hk_rd(ch + 0x18);
-			return 1;
-		}
-		delay_ms(1);
-	}
-	return 0;
-}
 
 static void __attribute__((noreturn)) hold_until_key(void)
 {
-	uint32_t ver = hk_rd(HK_CORE), count = hk_rd(HK_CORE + 4) & 0x7ff;
-	uint32_t pon = HK_NO_APID, gpio = HK_NO_APID;
-	if (ver >= 0x70000000U && ver < 0x80000000U && count && count <= 1024) {
-		pon = hk_find_apid(0x013, count);	/* SID 0, PON 0x13xx */
-		gpio = hk_find_apid(0x188, count);	/* SID 1, GPIO1 0x88xx */
-	}
-	uint8_t p = 0, g = 1;
-	int pok = hk_read(pon, 0x1310, &p), gok = hk_read(gpio, 0x8810, &g);
-	con_hex2("KEYS", "arb=", ver, "apids=", (pon << 16) | (gpio & 0xffff));
-	con_hex2("KEYS", "pon=", pok ? p : 0xdead, "vol+=", gok ? g : 0xdead);
+	int ok = keys_init();
+	con_hex2("KEYS", "ok=", ok, "now=", keys_read());
 	/* Up to 30 min; with no readable key, 3 min as before. */
 	uint64_t f = rsr("cntfrq_el0");
-	uint64_t end = now() + f * ((pok || gok) ? 1800 : 180);
-	con_str("HOLD", (pok || gok) ? "press any key: restart to Android (auto in 30 min)"
-				    : "keys unreadable: restart in 3 min, do NOT long-press");
+	uint64_t end = now() + f * (ok ? 1800 : 180);
+	con_str("HOLD", ok ? "press any key: restart to Android (auto in 30 min)"
+			   : "keys unreadable: restart in 3 min, do NOT long-press");
 	/* A key held at entry (e.g. still pressed from before) must be released first. */
 	int armed = 0;
 	while (now() < end) {
-		int down = 0;
-		if (pok && hk_read(pon, 0x1310, &p) && (p & 0xc0))
-			down = 1;
-		if (gok && hk_read(gpio, 0x8810, &g) && !(g & 1))
-			down = 1;
+		int down = keys_read() != 0;
 		if (!down)
 			armed = 1;
 		else if (armed)
@@ -661,6 +595,11 @@ static void __attribute__((unused)) test_gic_kunzite(void)
 void shim_main(uint64_t dtb)
 {
 	struct mmu_info mi;
+
+	/* Boot menu image (tools/mkchooser.py): returns only if iOS was chosen. */
+	stage = "menu";
+	if (menu_present())
+		menu_run(dtb);
 
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
 	stage = "loader";

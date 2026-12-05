@@ -137,3 +137,39 @@ void con_text_line(const char *s, int n, int scale, uint32_t fg)
 	}
 	text_y += chh;
 }
+
+/*
+ * One full-width band at pixel row y: background bg, text s centred at the
+ * given scale (boot menu). Returns the y below the band.
+ */
+int con_band(int y, const char *s, int scale, uint32_t fg, uint32_t bg)
+{
+	int cw = 8 * scale, h = 16 * scale + 2 * scale * 4;
+	int n = 0;
+	while (s[n])
+		n++;
+	if (y < 0 || y + h > FB_H)
+		return y;
+	int x0 = (FB_W - n * cw) / 2;
+	if (x0 < 0)
+		x0 = 0;
+	int ty = y + scale * 4;
+	for (int py = y; py < y + h; py++) {
+		volatile uint32_t *line = con_fb + py * (FB_STRIDE / 4);
+		int gy = (py - ty) / scale;
+		for (int x = 0; x < FB_W; x++) {
+			uint32_t c = bg;
+			int i = (x - x0) / cw;
+			if (py >= ty && gy < 16 && x >= x0 && i < n) {
+				char ch = s[i];
+				if (ch < 0x20 || ch > 0x7e)
+					ch = ' ';
+				int gx = (x - x0 - i * cw) / scale;
+				if (font8x16[ch - 0x20][gy] & (0x80 >> gx))
+					c = fg;
+			}
+			line[x] = c;
+		}
+	}
+	return y + h;
+}
