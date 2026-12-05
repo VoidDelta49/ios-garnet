@@ -1,5 +1,17 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Verification (2026-12-05 ~10:50):** Xiaomi's real ABL (ROM images/abl.elf, LZMA section at 0x1078 ->
+966856 B, decompressed with python lzma FORMAT_ALONE) contains: "ValidateSlotGuids: BootableSlot %s does
+not have valid guids", "Boot lun: %x and BootableSlot: %s do not match", "Failed to load image from
+partition: %r", "Failed to load/authenticate boot image: %r", "Updating GPT partition", "Error erasing
+the storage device: %r", "Unable to Erase Block: %r", "Switching the boot lun from 1 to 2", "SetActiveSlot:
+%s already active slot", "GetActiveSlot: First boot: set default slot _a", UTF-16 "_ab", "oem edl"; no
+fetch/upload. Phone: `fastboot fetch` -> "Device does not support fetch command"; anti 1, unlocked +
+critical unlocked, battery 4.29 V; slot a retry count now 5 (each boot attempt costs one - avoid
+needless reboots). LUN5 (sdf) = ALIGN_TO_128K_2 bk51 modemst1 modemst2 fsg fsc persist; LUN3 = cdt ddr
+bk31 bk32; flash_all touches 0 partitions on LUN3/LUN5 (10 on LUN0, 4+4 on LUN1/2, 50 on LUN4).
+Inferred only: the 21 LUN4 data partitions' purposes (names), that firmware recreates them blank.
+
 **Self-service check (2026-12-05 ~10:45): NO safe fastboot-only fix.** The only fastboot route would be
 `fastboot flash partition:4 gpt_both4.bin` (WriteGpt ERASES all of LUN4, writes the stock A-layout
 table) + reflash LUN4 by name from a matching ROM + our crDroid boot/vendor_boot/dtbo/vbmeta backups.
