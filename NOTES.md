@@ -54,6 +54,15 @@ userland/gpu/out/ci/ (ignored): libOSMesa.8.dylib 14962288 B, libtopaz-gl 420464
 tools/kunzite-agent 90528; all hashes OK (the SHA256SUMS line hashed itself: workflow fixed).
 Next: push 1019 (ask), xnu CI -> g19 -> P1b = g19 + garnet-ios-gpufw.adt + `kgpu=11` (cmd-db
 skipped) -> speed bin, PLLs, SMMU, TZ PAS 13; then kgpu=21.
+**CI (2026-12-05 ~15:40-16:00):** user OK'd push + rebuild; ca1bf01 pushed. xnu 47494793178 failed
+twice (attempt 2 = rerun) at the same place: xnu/patches/0020-stage-bearssl.sh `git fetch
+https://www.bearssl.org/git/BearSSL` -> HTTP 502 from GitHub's runners (from this PC it worked,
+one 502 then OK). Fix 1a2e6ad (pushed): xnu/third_party/bearssl = the 30 files 0020 stages,
+unmodified, commit 7bea48e5 (MIT, README there); 0020 uses it via GITHUB_WORKSPACE/BEARSSL_DIR
+when COMMIT matches, else fetches with 6 retries. Tested locally: both paths stage identical
+trees. New run 47495655794. userland 47494792627 (ca1bf01, SHA256SUMS fix) success.
+Plan change: next probe = P2 directly (g19 + garnet-ios-gpufw.adt + `kgpu=21`, non-keep: undone
+after 21; every step announces itself, so a failure still shows where) instead of P1b kgpu=11.
 
 **GPU STATUS (2026-12-05 15:25) - prepared, nothing pushed, P1 not booted yet:**
 - P1 image shim/out/shim-boot-p1.img (sha f5e931bf..., boots iOS directly, no menu) = g18 kernel
