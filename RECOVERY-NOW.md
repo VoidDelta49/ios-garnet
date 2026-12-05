@@ -1,4 +1,9 @@
-# garnet recovery - finish this FIRST (state at 2026-12-05 ~11:10)
+# garnet recovery - DONE (2026-12-05): phone works again on stock HyperOS OS3.0.304.0.WNRMIXM
+
+All steps completed: partition:4, partition:1, partition:2 (each OKAY), flash_all.sh (11m32s, all OKAY,
+set_active a, reboot); the user confirmed the phone is back on. The rest of this file is the record.
+
+# (history) garnet recovery - finish this FIRST (state at 2026-12-05 ~11:10)
 
 **The phone is in fastboot and MUST STAY THERE. Do not reboot it, do not unplug it, do not hold any
 buttons** until step 4 below has finished. Its firmware disk (LUN 4: bootloader, TrustZone, modem, boot

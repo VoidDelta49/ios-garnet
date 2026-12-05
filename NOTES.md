@@ -1,6 +1,6 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
-**>>> 2026-12-05 ~11:10: RECOVERY IN PROGRESS - READ RECOVERY-NOW.md FIRST <<<** Step 1 (`fastboot flash
+**RECOVERED (2026-12-05): partition:4/1/2 + global flash_all.sh all OKAY (flash_all 11m32s); phone boots stock HyperOS OS3.0.304.0.WNRMIXM (user confirmed). Data wiped, no root, LUN0 iosroot carve still present, LUN5 untouched. Next session: re-root/crDroid only if wanted; iOS testing needs `fastboot boot` (RAM) only - never reboot-ios.** (was: RECOVERY IN PROGRESS) Step 1 (`fastboot flash
 partition:4 gpt_both4.bin`) is DONE (OKAY): LUN4 erased + stock table. Phone must stay in fastboot until
 steps 2-4 (partition:1, partition:2, global flash_all.sh) are run. Do not reboot it.
 
