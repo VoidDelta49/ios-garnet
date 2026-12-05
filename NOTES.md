@@ -35,6 +35,13 @@
   agent :8022). RAM image shim/out/shim-boot-g2.img; boot-menu image shim/out/chooser-stock-g21gpu.img
   (sha eaf48038..., NOT flashed: boot_a still g18d). Off switch: `gl=0` (G1 image).
 
+**boot_a = GPU MENU (2026-12-05, user: "push, and flash it"):** shim/out/chooser-stock-g22gpu.img
+(sha 6bd6d2b3..., copy backup/boot-menu/boot_a-menu-g22gpu-20261205.img) = shim + g22 + gpufw ADT +
+g18d cmdline with sweetfb_hz=60 + `kgpu=21 kgpu_keep=1` + stock Android kernel/ramdisk; flashed to
+boot_a by the watcher (fastboot output in the session; slot a checked first). Cold boot NOT checked
+by the agent. Undo: `fastboot flash boot_a backup/boot-menu/boot_a-menu-g18d-20261205.img` (CPU UI)
+or the ROM's images/boot.img (stock).
+
 **G3 BOOTED (2026-12-05 17:51:22, shim/out/shim-boot-g3.img sha 4092f03a..., g22 = CI 47505168799 @
 d2d34dc + gpufw ADT + g18d cmdline with sweetfb_hz=60 + `kgpu=21 kgpu_keep=1 glframes=1`):**
 observed "SWEET FB: GPU path: default surface 4 (1220x2712, bpr 4928, ordinary memory) instead of the
