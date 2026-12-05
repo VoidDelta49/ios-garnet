@@ -27,6 +27,61 @@
 - crDroid later: install it, then `tools/mkchooser.py shim/out/Image-touch-menu <crDroid/KernelSU boot.img>
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
+- **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
+
+**GPU ON GARNET - STEP 1, READ-ONLY FINDINGS (2026-12-05 ~15:30; code = CI 47490156300 xnu-buildtree,
+DT = dtb/garnet-live.dtb + stock vendor_boot/dtbo of OS3.0.304.0; nothing run on the phone yet).**
+What runs: bsd/dev/kunzite_adreno.c (4951 lines, patches 0971-0998) is in the g18 kernel (275 "SWEET
+KGPU" strings) and starts from sweet_ufs.c after sweet_usb_probe when `kgpu=N` is set; kunzite's
+working recipe = `kgpu=21 kgpu_keep=1` (steps 1-21 kept, RedwoodGPU published) + userland. Never
+`gpu=1` (topaz A610 pool at phys 0x90000000 = khaje).
+Hard-coded addresses vs garnet (OBSERVED in the DT, all equal to the driver's): GCC 0x100000
+(qcom,parrot-gcc), cmd-db 0x80860000/0x20000, QFPROM 0x221c8000 (gpu_speed_bin @0x119 bits 5..12,
+gaming @0x130 bit 6), GPU_CC 0x3d90000 (qcom,parrot-gpucc; CX GDSC 0x9108, GX 0x905c, cx hw_ctrl
+0x953c), kgsl-3d0 0x3d00000/0x40000 (qcom,adreno-gpu-gen7-3-0, chipid 0x7010000, Adreno710v1),
+RSCC 0x3d50000, CX misc 0x3d9e000, GMU 0x3d68000/0x37000 (node name says 3d69000; reg is 3d68000),
+GMU PDC 0xb270000, GPU SMMU 0x3da0000/0x40000 (qcom,qsmmu-v500, skip-init, 6 SMR + 6 CB HLOS
+override, streams GPU 0 / secure 2 / GMU 5, mask 0x400), zap region 0x89e1a000/0x2000 (no-map).
+Memory: garnet XNU RAM 0x900000000 = kunzite's (kunzite was all above 4 GiB too, so the GPU path
+already lives with it: the SMMU translates, page tables take 36-bit PAs, 0999's ptoa fix). The
+driver's one fixed low page, KG_ZAP_META_PA 0xdff00000 (zap .mdt for PAS_INIT_IMAGE), is inside
+garnet's Android System RAM 0x80000000-0xe8e00000 and outside every static reserved region
+(nearest: splash ends 0xbab00000, cpusys_vm 0xe0600000) and outside the shim's ABL load addresses
+(image 0xa8000000, DTB 0xb5f00000, initrd 0xb6d6e000) -> usable as on kunzite. No GPU pool, no
+"< 4 GiB" allocation on the kgpu path (those are gpu=1/topaz only; scanout slots are off with kgpu).
+DDR: garnet ddr_device_type 7 = LPDDR4X; FDT qcom,bus-table-ddr7 and -cnoc = the driver's
+kg_ddr_kbps/kg_cnoc_kbps exactly; hbb 14 stays right.
+GPU levels: the STOCK HyperOS base DTB (vendor_boot dtb5/dtb6 "Parrot", Adreno710v1; the garnet
+dtbo overlay o0 has no GPU nodes) has 6 speed bins and RPMh levels 416/384/320/256/224/192/128/64/56
+= the driver's kg_gpu_levels. The live DT (dumped under crDroid) differs: 7 bins (+0xac, 816 MHz top)
+and lowered levels (399/348/258/215/167/95/80/47/31) = crDroid's GPU undervolt, NOT stock. Freqs
+876/735 MHz vs the driver's 875/734 (kunzite FDT): harmless.
+**BLOCKER 1 (code, certain):** step 17 refuses any speed bin but 0xc6 (`kg.speed_bin != 0xc6`,
+kunzite's). Garnet's fuse value is unknown (kgpu=2 prints it). Stock bins 0x00 and 0xc6 have
+identical tables; 0xbe/0xb2/0x8f/0x82 are prefixes of other tops -> needs per-bin tables.
+**BLOCKER 2 (root image, certain):** garnet's iosroot has NO GPU firmware (/usr/share/firmware has
+only isp; no /topaz, stock backboardd). Steps 12+ read /usr/share/firmware/kunzite/{a710_zap.mdt,
+a710_zap.bNN, gmu_gen70000.bin, a710_sqe.fw}. Garnet's own copies (stock vendor_a, erofs, lpunpack of
+the ROM's super.img): research/garnet-vendor/fw/ (gitignored, SHA256SUMS there). a710_sqe.fw
+(c5588585..) and gmu_gen70000.bin (b2d3f0e2..) are byte-identical to kunzite's; a710_zap.mdt differs
+(86f7bb16.. vs kunzite 5e2e0c88..: signed per device, use garnet's), same layout (phdr 1 PT_LOAD
+paddr 0x1000, 1948 B in .b01, hash 3896 B) -> fits the 0x2000 region like kunzite's.
+**Writing files to iosroot:** the phone's iosroot has diverged from research/ios16-root.img in
+filesystem metadata (iOS writes /private/var, catalog, bitmap, journal on every boot), so an offline
+`mount -o force` add + changed-block flash would overwrite live catalog/bitmap blocks = corruption.
+Same-size in-place byte patches stay safe. Options: (a) firmware carried in the ADT (mkadt
+--firmware, topaz_fw_read looks there first): no disk write at all, enough for the kernel steps;
+(b) an in-kernel installer: files carried in the boot image, written by XNU's own HFS driver once
+the root is mounted rw (boot-arg, off by default) = consistent with the live FS, also works for
+the userland (/topaz/lib, wrapper, eagl-check); (c) put an agent (kunzite's :8022) in via (b).
+Cosmetic: the keep-mode boot-logo gauge and step 22's picture use kunzite's 1080x2400/4320-byte
+rows at 0xb8000000; the gauge maps address->address so it only tints oddly; step 22 (never run in
+keep mode) would draw a sheared picture. Untested on garnet: every GPU MMIO access, the SCM/PAS
+calls through Gunyah (TZ.XF.5.18), the GPU SMMU HLOS banks.
+Plan: P1 = RAM boot of the g18 kernel with `kgpu=11` (reads + CX power/clocks + GMU DTCM test + TZ
+queries, all undone; no firmware needed, no CI) -> speed bin, cmd-db ARC tables, PLLs, SMMU state,
+PAS 13 support. Then patch 1018: firmware via ADT (a), per-bin level tables. Then P2 `kgpu=21`
+(non-keep, undone), then keep mode. Userland: macOS CI job + install method (ask the user).
 
 **g18 = 1017: REAL PANEL POWER WORKS (2026-12-05 14:54-15:00, RAM boots, USB log):**
 SWEET DISP (g18, first power request): iobmd fDsiBuf = 0x9047cc000 (ABOVE 4 GiB -> confirms g16b: the
