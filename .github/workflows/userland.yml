@@ -8,10 +8,17 @@ name: userland
 #   usr/libexec/backboardd.way1      wrapper for way 1 (stock binary moved to /usr/libexec/real/)
 #   tools/eagl-check                 the table through iOS's own OpenGL ES (`soft` = softpipe)
 #   tools/kunzite-agent              the HTTP agent (:8022), agent/entitlements.plist
-# Everything is signed ad hoc; SHA256SUMS covers the tree. Manual runs only:
+# Everything is signed ad hoc; SHA256SUMS covers the tree. Runs on pushes to garnet that touch the
+# userland (workflow_dispatch only works once this file is on the fork's default branch):
 #   gh workflow run userland.yml --ref garnet
 on:
   workflow_dispatch:
+  push:
+    branches: [garnet]
+    paths:
+      - ".github/workflows/userland.yml"
+      - "userland/**"
+      - "agent/**"
 
 concurrency:
   group: userland-${{ github.ref }}
