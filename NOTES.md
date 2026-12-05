@@ -29,6 +29,17 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**G1 = eagl-check PASSES ON THE ADRENO (2026-12-05 17:19:31, RAM boot shim/out/shim-boot-g1.img sha
+077214c5..., g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1 gl=0`): observed, log
+backup/ios-boot-g1-20261205.log, output backup/eagl-check-g1-20261205.txt.** The new launchd.plist
+works: kunzite-agent up (pid 89, uid 0, 34 s uptime at 17:20:38), /topaz/lib and /topaz/bin listed
+0:0 with the right modes. RedwoodGPU published. `/run?a=/topaz/bin/eagl-check&a=soft&a=/topaz/lib`:
+softpipe, OpenGL ES 3.1 Mesa 25.0.7, 7 of 7 EAGLContext methods replaced, "THE TABLE WORKS, THROUGH
+iOS's OWN OpenGL ES (0 failed)", 100 frames 382.4 ms. Without soft: **renderer "FD710", OpenGL ES 3.2
+Mesa 25.0.7, 20808 pixels drawn 0 missing, "THE TABLE WORKS" (0 failed), 100 frames in 27.1 ms**
+(kunzite #58: 24.9 ms). RedwoodGPU: "client eagl-check (open 1)", submissions from GPU 0x40004f8000.
+Next G2 = shim/out/shim-boot-g2.img (sha 6fbac881...): same without gl=0 -> the UI on the GPU.
+
 **I1 = INSTALL DONE (2026-12-05 17:17:27, RAM boot shim/out/shim-boot-i1.img sha a3eac32d..., g21 =
 CI 47502410375 @ 64817e7 (1021) + garnet-ios-gpufw-install.adt + g18d cmdline + `sweetinstall=1`;
 user OK'd push, build, install). iosroot WRITTEN by XNU (observed, backup/ios-boot-i1-20261205.log):**
