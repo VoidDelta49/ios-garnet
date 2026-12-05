@@ -28,6 +28,26 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
+- **THE iOS UI RUNS ON THE GPU ON GARNET (G2, 2026-12-05 17:21, RAM boot, user: "Looks great!").**
+  Recipe = kernel g21 (xnu/out-g21, CI 47502410375 @ 64817e7, patches up to 1021) + ADT
+  shim/out/garnet-ios-gpufw.adt (GPU firmware in /chosen/sweet-files) + g18d cmdline + `kgpu=21
+  kgpu_keep=1`; userland on iosroot since I1 (/topaz/*, launchd.plist -> /topaz/bin/backboardd,
+  agent :8022). RAM image shim/out/shim-boot-g2.img; boot-menu image shim/out/chooser-stock-g21gpu.img
+  (sha eaf48038..., NOT flashed: boot_a still g18d). Off switch: `gl=0` (G1 image).
+
+**G2 = THE UI ON THE GPU (2026-12-05 17:21, RAM boot shim/out/shim-boot-g2.img sha 6fbac881...;
+g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1`): WORKS (observed + user photos
+backup/g2-gpu-ui-{1..4}-20261205.jpg, log backup/ios-boot-g2-20261205.log).** "topaz: backboardd
+starts without DYLD_INSERT_LIBRARIES" (the wrapper) then "WITH" (the real one), "RedwoodGPU: client
+backboardd (open 1)", backboardd's context "OpenGL ES 3.2 Mesa 25.0.7; FD710". Stats: 1458
+submissions in 8 stat lines by 17:26, peak "449 submissions in 5015 ms" (UI moving: ~48-90/s), frames
+drawn in place (no copy) or copied out (~21 ms copy, the CPU copy path; one frame 168 ms). 0
+CRASH/CONTEXT FAULT/GMU ERROR/panic, backboardd started once. Photos: lock screen (date, 4:03,
+charging icon, camera button), App Library with blurred folder platters, search + keyboard: all
+drawn correctly; user: "Looks great!". [observation] the blurred platters look grainy in the photos
+(iOS material noise, or the sb3 blur variant topaz used - not checked). Plan steps 1-4 DONE.
+Open: smoothness vs the CPU UI (user to judge over time), display off/on with GPU frames, long
+hold (kunzite did 6 h), boot_a still g18d (flash chooser-stock-g21gpu.img only with the user's OK).
 
 **G1 = eagl-check PASSES ON THE ADRENO (2026-12-05 17:19:31, RAM boot shim/out/shim-boot-g1.img sha
 077214c5..., g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1 gl=0`): observed, log
