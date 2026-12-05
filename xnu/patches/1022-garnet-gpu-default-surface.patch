@@ -1,0 +1,172 @@
+garnet: on the GPU path, CoreAnimation's default display surface is ordinary memory, not the panel.
+
+Observed 2026-12-05 (G2, the UI on the GPU; user: low frame rate, tearing, glitches): CoreAnimation
+swaps between its own surface 2 (bpr 5120) and surface 1, the panel memory (SweetFramebuffer's
+sweet_surface_create_physical, 1220x2712, bpr 4880) that GetLayerDefaultSurface hands out. 4880
+is no 64-byte aligned pitch, so Mesa's freedreno cannot import it as a render target: every frame
+into it is drawn into a texture and copied by the CPU (redwood-gl "1 picture copied out", 33-165 ms
+"copying out") straight into memory the panel is scanning out, while present() skips that swap.
+On kunzite the 1125-wide canvas never matched the 1080-wide panel surface; garnet's --native
+canvas does.
+- SweetSurface.cpp: sweet_surface_create_memory(w, h, format): a kernel-made surface allocated as
+  a client's is (64-byte aligned rows: 4928 here, the GPU path's 64 guard rows, ordinary pages).
+- SweetFramebuffer.cpp: AppleCLCD::defaultSurface(): with redwood_gpu_on() such a surface, made
+  once, is the default surface ("SWEET FB: GPU path: default surface N ..."); present() copies its
+  frames like any other. boot-arg sweetfb_gpudefault=0 = the panel memory as before; without the
+  GPU path nothing changes.
+Checked: tools/xnu-cc.py with CI 47490156300's flags (system clang): 0 errors, no warnings on the
+changed lines.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5a90c4a..328cac7 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -48,6 +48,7 @@ extern "C" void topaz_adreno_init(void);           /* iokit/Kernel/arm/TopazAdre
+ /* the window server has presented a frame: the panel is iOS's (bsd/dev/kunzite_adreno.c's logo gauge stops) */
+ extern "C" {
+ volatile int sweet_fb_presented;
++bool redwood_gpu_on(void);                  /* bsd/dev/kunzite_adreno.c: kgpu_keep with kgpu >= 21 */
+ }
+ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* RedwoodGPU.cpp */
+ 
+@@ -184,6 +185,7 @@ public:
+ 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+ 	IOMemoryMap  *fMap;
+ 	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
++	SweetSurface *fGpuDefault;      /* garnet-1022: the default surface on the GPU path (ordinary memory) */
+ 	IOLock       *fLock;            /* swaps and client list */
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
+@@ -260,6 +262,7 @@ public:
+ 	bool          fDsiPktDevice;  /* fDsiPkt is a device mapping: 32-bit stores, no cache ops */
+ 	bool          fDsiSleep;      /* sweetdcs_sleep=1: also DCS 0x10/0x11 (panel sleep) */
+ 	void          dispDiag(void);
++	SweetSurface *defaultSurface(void);
+ 	IOBufferMemoryDescriptor *fFadeSnap;    /* garnet-1017: cached copy of the frame for the fade */
+ 	void          panelRamp(uint32_t level);
+ 	IOLock       *fBlLock;
+@@ -1284,6 +1287,44 @@ sweet_smmu_walk(uint64_t ttbr, uint32_t tcr, uint64_t va, int *level_out)
+ 	return ~0ull;
+ }
+ 
++/*
++ * garnet-1022: the surface GetLayerDefaultSurface hands out. CoreAnimation renders into it and
++ * swaps it with a surface of its own. On the GPU path (redwood_gpu_on) that must not be the panel
++ * memory: its 4880-byte rows are no GPU render target (every frame into it was drawn into a texture
++ * and copied by the CPU, 30-160 ms, while the panel scanned the half-copied frame out: the G2
++ * frame rate and tearing). A surface of ordinary memory with aligned rows instead, made once; its
++ * frames reach the panel through present() like the other one's. boot-arg sweetfb_gpudefault=0:
++ * the panel memory as before.
++ */
++SweetSurface *
++AppleCLCD::defaultSurface(void)
++{
++	static int on = -1;
++
++	if (on < 0) {
++		int v = 1;
++		(void)PE_parse_boot_argn("sweetfb_gpudefault", &v, sizeof(v));
++		on = v != 0 && redwood_gpu_on();
++	}
++	if (!on) {
++		return fSurface;
++	}
++	IOLockLock(fLock);
++	if (fGpuDefault == NULL) {
++		fGpuDefault = sweet_surface_create_memory(fWidth, fHeight, SWEET_FB_FORMAT_BGRA);
++		if (fGpuDefault != NULL) {
++			IOLog("SWEET FB: GPU path: default surface %u (%ux%u, bpr %u, ordinary memory) instead of the panel's "
++			    "surface %u (bpr %u)\n", fGpuDefault->id, fGpuDefault->width, fGpuDefault->height,
++			    fGpuDefault->bytesPerRow, fSurface->id, fRowBytes);
++		} else {
++			IOLog("SWEET FB: GPU path: no memory for a default surface: the panel's, as before\n");
++		}
++	}
++	SweetSurface *s = fGpuDefault != NULL ? fGpuDefault : fSurface;
++	IOLockUnlock(fLock);
++	return s;
++}
++
+ static void sweet_disp_smmu(vm_offset_t sm, uint64_t fphys);
+ 
+ void
+@@ -1879,7 +1920,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 
+ 	switch (selector) {
+ 	case kSweetFBGetLayerDefaultSurface:
+-		out[0] = sweet_surface_port_in_task(fFB->fSurface, fTask);
++		out[0] = sweet_surface_port_in_task(fFB->defaultSurface(), fTask);
+ 		outCount = 1;
+ 		break;
+ 	case kSweetFBSwapBegin:
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index b765ca2..556dcea 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -481,6 +481,49 @@ sweet_surface_create_physical(uint64_t phys, uint32_t width, uint32_t height,
+ 	return s;
+ }
+ 
++static uint32_t sweet_row_bytes(uint32_t width, uint32_t ew, uint32_t bpe);
++
++/*
++ * garnet-1022: the display's default surface on the GPU path (SweetFramebuffer.cpp). The panel
++ * memory itself (sweet_surface_create_physical) has the panel's 4880-byte rows, which the GPU
++ * cannot draw into (Mesa's freedreno wants 64-byte aligned pitches for linear targets), so every
++ * frame CoreAnimation drew into it was drawn into a texture and copied by the CPU, 30-160 ms, into
++ * memory the panel was scanning out (G2, 2026-12-05). This one is allocated exactly as a client's
++ * surface is in sweet_surface_create, so the GPU draws into it and present() copies it.
++ */
++SweetSurface *
++sweet_surface_create_memory(uint32_t width, uint32_t height, uint32_t pixelFormat)
++{
++	SweetSurface *s = sweet_surface_alloc();
++	if (s == NULL) {
++		return NULL;
++	}
++	s->width = width;
++	s->height = height;
++	s->bytesPerElement = 4;
++	s->elementWidth = s->elementHeight = 1;
++	s->pixelFormat = pixelFormat;
++	s->bytesPerRow = sweet_row_bytes(width, 1, 4);
++	s->allocSize = (uint32_t)sweet_round_upage((uint64_t)s->bytesPerRow * height);
++	uint64_t take = redwood_gpu_on() ? sweet_round_upage(s->allocSize + 64ull * s->bytesPerRow) : s->allocSize;
++	OSAddAtomic64(s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
++	IOBufferMemoryDescriptor *mem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++	    kIODirectionInOut | kIOMemoryKernelUserShared, take, SWEET_UPAGE);
++	if (mem == NULL) {
++		OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
++		s->release();
++		return NULL;
++	}
++	bzero(mem->getBytesNoCopy(), s->allocSize);
++	s->memory = mem;
++	s->mapCache = kIOMapDefaultCache;
++	if (!sweet_surface_publish(s)) {
++		s->release();
++		return NULL;
++	}
++	return s;
++}
++
+ mach_port_name_t
+ sweet_surface_port_in_task(SweetSurface *s, task_t task)
+ {
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index 5b74320..866084c 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -67,6 +67,12 @@ SweetSurface *sweet_surface_copy(uint32_t id);
+ SweetSurface *sweet_surface_create_physical(uint64_t phys, uint32_t width,
+     uint32_t height, uint32_t bytesPerRow, uint32_t pixelFormat);
+ 
++/*
++ * garnet-1022: a 32-bit surface of ordinary memory, made by the kernel the way a client's is
++ * (rows aligned for the GPU, the GPU path's guard rows). Retained, published.
++ */
++SweetSurface *sweet_surface_create_memory(uint32_t width, uint32_t height, uint32_t pixelFormat);
++
+ /*
+  * topaz scanout pool: physically contiguous low memory (below 4 GiB, unused by
+  * xnu, which runs in the upper DDR bank) so the MDP can fetch a surface

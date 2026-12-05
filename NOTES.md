@@ -35,6 +35,37 @@
   agent :8022). RAM image shim/out/shim-boot-g2.img; boot-menu image shim/out/chooser-stock-g21gpu.img
   (sha eaf48038..., NOT flashed: boot_a still g18d). Off switch: `gl=0` (G1 image).
 
+**G2 ISSUES (user, 2026-12-05 ~17:30): poor frame rate, tearing in some UI elements, some graphical
+glitches, wallpapers do not render. ANALYSIS of backup/ios-boot-g2-20261205.log (observed):**
+- CoreAnimation swaps between surface 2 (its own, 1220x2712 bpr 5120) and **surface 1 = the panel
+  memory** (SweetFramebuffer fSurface, sweet_surface_create_physical at 0xb8000000, bpr 4880),
+  which GetLayerDefaultSurface hands out ("SWEET FB: swap N layer 0 surface 1 ... bpr 4880"
+  alternating with surface 2). redwood-gl -attachImage: every 4880/4896-byte-row target is "a
+  copy" (redwood_gl_surface_texture -> Mesa freedreno resource_from_handle refuses a pitch that is
+  not 64-byte aligned), 5120-byte rows "a texture, copied into its memory by the GPU". So every
+  frame into surface 1 is drawn into a texture, then CPU-copied ("copying out" 33 / 84 / 92 / 150 /
+  165 ms per frame) INTO THE MEMORY THE PANEL SCANS OUT, and present() skips that swap
+  (s == fSurface). In-place frames ~35 ms. => frame rate + tearing + half-drawn frames (glitches).
+  [guess] kunzite never hit it: its 1125-wide canvas did not match the 1080-wide panel surface;
+  garnet's ADT is --native (canvas = panel 1220x2712).
+- cmdline has `sweetfb_hz=30` (inherited from the CPU days): present() copies at most every 2nd
+  16.7 ms tick = 30 fps cap. fIntf1 is NULL on garnet (khaje INTF address), so `sweetfb_lock`
+  (vsync-locked ticks) is unavailable: the copy is never synchronized to the panel scan -> some
+  tearing remains possible even with the fix below (copy of 13 MB from cached memory: a few ms).
+- Wallpaper: CollectionsPoster (iOS 16 default poster extension) runs and creates surfaces (1326x
+  1326 / 1326x1160 BGRA, 'L008' masks, 512x512 '420f' biplanar); backboardd binds its BGRA ones as
+  textures (-texImageIOSurface surface 61/63/65). No crash lines. What the user expects vs the plain
+  blue gradient seen, and whether the CPU UI showed it, NOT known yet (g3 notes: AegirPoster aborts
+  without Metal on garnet and kunzite).
+**xnu 1022** (written, local): on the GPU path GetLayerDefaultSurface returns a kernel-made surface
+of ordinary memory (sweet_surface_create_memory: 64-byte rows = 4928, guard rows, like a client's)
+instead of the panel memory; present() copies it like surface 2. sweetfb_gpudefault=0 = old way.
+xnu-cc clean, applies on 1021. Test G3 = g22 + gpufw ADT + g18d cmdline with sweetfb_hz=60 (was 30)
++ `kgpu=21 kgpu_keep=1 glframes=1` (per-frame line: in place vs copied, display surface). Expect
+"SWEET FB: GPU path: default surface N (1220x2712, bpr 4928 ...)", 0 "copied" frames into the
+display surfaces, frame times ~<20 ms. Proper tearing fix later: MDP double-buffered scanout
+(phase D: SSPP address flip at vblank, buffers inside the 45 MB splash carve-out, below 4 GiB).
+
 **G2 = THE UI ON THE GPU (2026-12-05 17:21, RAM boot shim/out/shim-boot-g2.img sha 6fbac881...;
 g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1`): WORKS (observed + user photos
 backup/g2-gpu-ui-{1..4}-20261205.jpg, log backup/ios-boot-g2-20261205.log).** "topaz: backboardd
