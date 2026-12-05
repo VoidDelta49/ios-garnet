@@ -6,17 +6,24 @@ set -euo pipefail
 bearssl_sha=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
 bearssl_tmp=$(mktemp -d)
 trap 'rm -rf "$bearssl_tmp"' EXIT
-git init -q "$bearssl_tmp"
-# www.bearssl.org answers HTTP 502 now and then (CI 2026-12-05): retry, the commit pin below still holds
-for try in 1 2 3 4 5 6; do
-    git -C "$bearssl_tmp" fetch -q --depth 1 \
-        https://www.bearssl.org/git/BearSSL "$bearssl_sha" && break
-    [[ $try == 6 ]] && { echo "BearSSL fetch failed 6 times" >&2; exit 1; }
-    echo "BearSSL fetch attempt $try failed; retrying in $((try * 20)) s" >&2
-    sleep $((try * 20))
-done
-git -C "$bearssl_tmp" checkout -q FETCH_HEAD
-[[ "$(git -C "$bearssl_tmp" rev-parse HEAD)" == "$bearssl_sha" ]]
+# The repo's copy first (xnu/third_party/bearssl: www.bearssl.org refused GitHub's macOS runners with
+# HTTP 502, 2026-12-05): $BEARSSL_DIR, or the checkout's in CI; its COMMIT must be the pin.
+bearssl_dir=${BEARSSL_DIR:-${GITHUB_WORKSPACE:+$GITHUB_WORKSPACE/xnu/third_party/bearssl}}
+if [[ -n "$bearssl_dir" && -f "$bearssl_dir/COMMIT" && "$(cat "$bearssl_dir/COMMIT")" == "$bearssl_sha" ]]; then
+    cp -R "$bearssl_dir/." "$bearssl_tmp/"
+    echo "BearSSL $bearssl_sha from $bearssl_dir"
+else
+    git init -q "$bearssl_tmp"
+    for try in 1 2 3 4 5 6; do
+        git -C "$bearssl_tmp" fetch -q --depth 1 \
+            https://www.bearssl.org/git/BearSSL "$bearssl_sha" && break
+        [[ $try == 6 ]] && { echo "BearSSL fetch failed 6 times" >&2; exit 1; }
+        echo "BearSSL fetch attempt $try failed; retrying in $((try * 20)) s" >&2
+        sleep $((try * 20))
+    done
+    git -C "$bearssl_tmp" checkout -q FETCH_HEAD
+    [[ "$(git -C "$bearssl_tmp" rev-parse HEAD)" == "$bearssl_sha" ]]
+fi
 python3 - "$bearssl_tmp" <<'PY'
 from pathlib import Path
 import shutil

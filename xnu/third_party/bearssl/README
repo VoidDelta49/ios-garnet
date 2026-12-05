@@ -1,0 +1,5 @@
+BearSSL (https://www.bearssl.org/, MIT, LICENSE.txt), commit in COMMIT: only the files
+xnu/patches/0020-stage-bearssl.sh stages into libkern/crypto/sweet_bearssl (constant-time AES,
+MD5, SHA-1, SHA-384/512 and their codecs). Kept here because www.bearssl.org refused GitHub's
+macOS runners with HTTP 502 (2026-12-05); the script uses this copy in CI (GITHUB_WORKSPACE) or
+with BEARSSL_DIR=<dir>, and fetches the pinned commit otherwise. Files are unmodified.
