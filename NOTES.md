@@ -16,6 +16,30 @@
 - Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
   Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
 
+**DUAL BOOT PLAN v3 - BOOT MENU (2026-12-05 ~12:00, user's chosen direction; design only, nothing built):**
+The shim becomes a chooser in boot_<android slot>; no GPT/slot/attribute writes ever.
+Facts it rests on: ABL enters the shim like a Linux kernel (EL1, MMU off, x0 = DTB, start.S); kunzite's
+ABL passes the v4 boot ramdisk (NOTES BOOT #2, 2026-10-19; garnet assumed same - check in M1); the
+shim already draws text (console.c) and reads PON keys over SPMI read-only (shim.c hold_until_key:
+power + vol-down/RESIN). Stock global boot.img: header v4, empty cmdline, kernel = raw arm64 Image
+46927700 B ("MZ"/"ARMd", uncompressed), ramdisk 1380093 B legacy-lz4; no init_boot partition.
+Image layout (new tools/mkchooser.py, input = whatever boot.img Android uses, stock or KernelSU-patched):
+  kernel field = [shim | XNU payload | pad to 2 MiB | Android Image], header image_size covers the
+  Android Image's own image_size (bss) -> Android sits 2 MiB-aligned in place, no copy;
+  ramdisk field = Android's ramdisk, so ABL builds initrd + bootconfig exactly as for stock;
+  cmdline = Android's (empty).
+Boot flow: CPU0, before MMU/GIC/PSCI/gold-core work: draw menu (Android / iOS), vol-down moves,
+power selects, Android after ~5 s timeout. Android: check base alignment, clean caches, jump to the
+Android Image with x0 = DTB, x1-x3 = 0, MMU off, other CPUs never started. iOS: today's path (payload
+found behind the shim, unchanged). Recovery if it breaks: Power+Vol-down -> fastboot flash boot_a
+ROM images/boot.img (or the crDroid/KernelSU boot it wrapped).
+Milestones: M0 RAM-boot shim-boot-garnet-touch.img (iOS still fine after the recovery?). M1 `fastboot
+boot` menu-only build: keys, timeout, print INITRD range and whether Android's lz4 ramdisk is in it.
+M2 `fastboot boot` chooser -> Android fully up (adb, slot a unchanged). M3 same image -> iOS.
+M4 (user OK) flash to boot_a. M5 crDroid later: rewrap its (KernelSU) boot.img, flash to its slot;
+every OTA/crDroid update overwrites boot -> rewrap (module/script later). Open: vol-up key (PMIC GPIO?),
+"reboot to fastboot" item (PON soft reboot reason), how long ABL's splash stays valid for drawing.
+
 **DUAL BOOT PLAN v2 (2026-12-05 ~11:45, proposed, nothing done yet):**
 Facts: (a) stock flash_all wrote every firmware pair as *_ab, so slot B firmware = slot A (observed in
 flash_all.sh; mdtpsecapp_a/b not flashed, blank on both). (b) garnet has recovery_a/recovery_b (100 MiB);
