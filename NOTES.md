@@ -1,5 +1,9 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**>>> 2026-12-05 ~11:10: RECOVERY IN PROGRESS - READ RECOVERY-NOW.md FIRST <<<** Step 1 (`fastboot flash
+partition:4 gpt_both4.bin`) is DONE (OKAY): LUN4 erased + stock table. Phone must stay in fastboot until
+steps 2-4 (partition:1, partition:2, global flash_all.sh) are run. Do not reboot it.
+
 **RECOVERY PLAN (2026-12-05 ~11:05, user accepted data loss + the 21 blank LUN4 partitions):** global
 fastboot ROM /home/mja/Downloads/iosgarnet/garnet_global_images_OS3.0.304.0.WNRMIXM_16.0 (anti 1). Checked:
 30 images CRC-OK vs crclist (+ xbl_ramdump), 5 sparse images structurally complete (super = 9 GiB);
