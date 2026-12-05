@@ -29,6 +29,31 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**P2b = THE ADRENO 710 RUNS ON GARNET (2026-12-05 16:21:22, RAM boot shim/out/shim-boot-p2b.img,
+sha 871188d6..., g20 = CI 47497526597 @ 578edb0 = 1018+1019+1020, garnet-ios-gpufw.adt, g18d
+cmdline + `kgpu=21 kgpu_delay=90 kgpu_hold=10`): ALL 21 STEPS PASS, UNDO CLEAN, iOS KEEPS RUNNING
+(observed).** Log backup/ios-boot-p2b-20261205.log (475 KGPU lines, 0 panic/CONTEXT FAULT/GMU ERROR;
+ping 2.1 ms after "run over" 16:25:18). Every value = kunzite's working boots:
+1 cmd-db read through the device mapping (1020 fixed the io_submap exhaustion): v1, gfx.lvl
+0x30050 [0 56 64 128 192 224 256 320 384 416], cx.lvl 0x30000 [.. 432], mx.lvl 0x30010 [.. 432] =
+kunzite #27; 2 speed bin 0xc6; 3 PLLs off (mode 0x100, L 0), CX/GX GDSC 0x22f001 off; 4-5 CX on +
+clocks; 6 always-on counter 19198640 Hz "THE GPU BLOCK ANSWERS"; 8 GPU SMMU idr0 0x4c017e18 idr1
+0x40000016 (24 SMRs, 22 contexts, 4K pages), no HLOS routes for streams 0/2/5 yet; 11 PAS
+is_supported says "not supported" for 1/4/9/13 (irrelevant: 12 works); **12 TRUSTZONE ACCEPTS THE
+ZAP SHADER'S SIGNATURE** (garnet's own a710_zap.mdt from the ADT: "SWEET FW: ... from the ADT"
+for all 4 files); 13 stream 5 -> entry 1 -> CB1, our tables; **14 GMU FW LOADED** (core/pwr
+0x40000007, hfi 0x20010000); **15 THE GMU'S FIRMWARE RUNS** (fw_init_result 0x100); 16 RSC/PDC +
+HFI up; **17 THE GMU ANSWERS OVER HFI** (perf table from bin 0xc6, BCMs SH0 0x50004/MC0 0x50000/ACV
+0x5004c/CN0 0x50030 = kunzite #38); **18 GX ON** after OOB_GPU (gfx_pwr_clk_status 0, gx gdscr
+0xf8222800); 19 ring GPU 0xe0000000 -> 0xa5fefc000 (above 4 GiB, fine), SQE 0x1710181; **20 ZAP
+LOADED (MEM_SETUP 0x89e1a000 + AUTH_AND_RESET ret 0), THE CP RUNS** (CP_ME_INIT consumed); 5
+gen7_start readback mismatches (0x50b 0x2f7fff, 0xe0b/0xe0d 0, 0x260/0x533 0) = exactly kunzite
+#41/#45/#47's, harmless; **21 THE GPU WROTE A WORD: 0x6b677021 at 0xe0008100, out of secure mode**.
+Undo: 53 writes reversed, prepare slumber acked, GX off, rpmh_power_state 0xf, "run over".
+=> The kernel GPU path works on garnet. Plan step 2 DONE. Next: P3 = keep mode `kgpu=24
+kgpu_keep=1` (K2 own buffers + K3 400 submissions, GPU kept, RedwoodGPU published; no iosroot
+write needed) and step 3 = the userland on iosroot (install method = the user's decision).
+
 **P2 (2026-12-05 ~16:00, RAM boot shim/out/shim-boot-p2.img = g19 (CI 47495655794, 1018+1019) +
 garnet-ios-gpufw.adt + `kgpu=21 kgpu_delay=90 kgpu_hold=10`): PANIC AT STEP 3 - ROOT CAUSE FOUND
 (observed, panic screen photographed by the user).** Log backup/ios-boot-p2-20261205.log. Step 1
