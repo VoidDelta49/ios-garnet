@@ -35,6 +35,15 @@
   agent :8022). RAM image shim/out/shim-boot-g2.img; boot-menu image shim/out/chooser-stock-g21gpu.img
   (sha eaf48038..., NOT flashed: boot_a still g18d). Off switch: `gl=0` (G1 image).
 
+**G3 BOOTED (2026-12-05 17:51:22, shim/out/shim-boot-g3.img sha 4092f03a..., g22 = CI 47505168799 @
+d2d34dc + gpufw ADT + g18d cmdline with sweetfb_hz=60 + `kgpu=21 kgpu_keep=1 glframes=1`):**
+observed "SWEET FB: GPU path: default surface 4 (1220x2712, bpr 4928, ordinary memory) instead of the
+panel's surface 1 (bpr 4880)", backboardd on RedwoodGPU. Session stopped here by the user (agent
+usage limit). NOT yet done: read backup/ios-boot-g3-20261205.log (redwood-gl "f N ... in place,
+copied" lines; frame us vs G2's 35 ms in place / 33-165 ms copied), the user's verdict on frame
+rate, tearing, glitches; the wallpaper questions. Next after that: MDP double-buffered scanout for
+the remaining tearing; flash the GPU menu image only with the user's OK.
+
 **HANDOFF (2026-12-05 ~18:10, agent near its usage limit):** 1022 pushed (d2d34dc), xnu CI
 47505168799 running. Next: `SUB='s/sweetfb_hz=30/sweetfb_hz=60/' NEED="default surface"
 tools/garnet-gpu-image.sh 47505168799 22 g3 "kgpu=21 kgpu_keep=1 glframes=1"` (env ADT= picks
