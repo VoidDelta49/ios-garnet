@@ -22,6 +22,23 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**iOS FROM THE FLASHED MENU: TWO PROBLEMS (2026-12-05 ~12:20-12:47, user report + live log):**
+(1) Observed: iOS started from a NORMAL power-on (menu in boot_a, cold boot) reaches the home screen and
+UI moves fine, but NO app opens (Settings or any other) and the phone never appears on USB (host saw no
+device after 12:31:21; listener got 0 B). Same image via `fastboot boot` (12:42:58): USB CDC-ECM + UDP log
+fine and apps OPEN (log backup/ios-boot-apps1-20261205.log: exec Preferences, MobileSlideShow; user
+confirmed). So the difference is ABL's normal-boot vs fastboot-boot state. Guess (not verified): the
+iOS USB driver (sweetusb=2) relies on USB/PHY state ABL only leaves in fastboot mode and blocks or
+stalls something app launch waits on (IOKit matching/quiet?). Next test: payload with sweetusb=0
+flashed to boot_a, cold boot, try an app (or a shim menu item that patches boot-args at runtime);
+read the iosroot log ring of a normal-boot session (needs root Android or the shim log viewer).
+(2) Observed: Power + Volume up held together reach iOS (SWEET KEYS key=0/1, SWEET HID key 0x30 /
+0xe9 down/up, "1 clients") but NOTHING happens on screen: no slider, no volume HUD, no lock (kunzite
+had volume HUD + power lock/wake). Leaving iOS = hold Power 15-20 s -> menu -> Android.
+Also: menu timeout 5 s is short when the user is not watching (12:41 Android started by timeout).
+Two fastboot clients at once (user terminal + agent) wedged ABL's fastboot (12:39): devices listed,
+getvar hung; fixed by restarting into fastboot.
+
 **BOOT MENU v2 (2026-12-05 ~12:10, RAM boots only, image shim/out/chooser-stock-touch.img sha 7cddaa06...):**
 Modern UI (menuui.c: gradient, rounded cards, anti-aliased Noto Sans + Material icons from aafont.h,
 gen_aafont.py; host preview shim/out/menu-preview.png via out/host_menu). Items: Android / iOS / Recovery /
