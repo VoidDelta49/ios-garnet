@@ -24,6 +24,27 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**SIDE-BUTTON COMBO ROOT CAUSE (2026-12-05 ~13:50, symbolized samples):** new tools/dsc-sym.py
+symbolizes sampler/CRASH lines against the split 20H392 cache (root image loop-mounted read-only via
+`udisksctl loop-setup -r -f research/ios16-root.img` + `udisksctl mount -b /dev/loopN -o ro` ->
+/run/media/mja/iOSRoot; slide derived from the common mach_msg2_trap pc; checked = the CRASH-line
+slide). Test 13:41 (image chooser-stock-g16s.img = g16 + sweetsample=SpringBoard,backboardd,sosd,
+biometrickitd,InCallService,callservicesd): Power once, wait; Power+Vol-up ~1.5 s, wait.
+OBSERVED: InCallService's MAIN thread blocked forever in CMCapture csr_ensureClientEstablished ->
+FigXPCRemoteClientCreate -> xpc sync send (FigCaptureSourceRemoteCopyCaptureSources, from AVFCapture),
+i.e. waiting on mediaserverd's capture server, which is OFF in this image (MediaToolbox
+D22/Default SubServerConfiguration StartRecorderServer=false, kept from the kunzite crash-loop fix)
+while launchd still advertises its Mach names for mediaserverd -> the SOS/power-down UI never comes
+up, SpringBoard waits on it. Also seen (since boot, every sample): SpringBoard bg thread in a sync
+NSXPC to locationd (UNSLocationMonitor -> CoreLocation); backboardd serial queue in
+dispatch_group_wait (caller frame lost). Power alone (no lock) NOT explained yet.
+FIX PREPARED (not flashed): backup/iosroot-patches/launchd-capture-off.simg renames, in place (same
+length, last letter -> X), mediaserverd's capturesource, capturesession, cameraviewfinder,
+capture.deferred.containermanager.xpc, flashlight in /System/Library/xpc/launchd.plist (contiguous
+at image offset 0x1e3cdf000; the only copy; each name once; plistlib: only those 5 keys differ).
+2 blocks (0x1e3d3e000, 0x1e3d3f000), rest DONT_CARE; UNDO = launchd-capture-on-UNDO.simg.
+Evidence ABL keeps untouched blocks on sparse flash: the 24-transfer root flash works.
+
 **Settings -> General -> Shut Down SHOWS THE SLIDER (2026-12-05 ~13:25, user, g16 from boot_a, unplugged):**
 So SpringBoard's power-down UI works; what fails is the side-button path (Power+Vol combo -> InCallService/SOS
 -> no UI -> SpringBoard wedged, apps stop launching; Power alone -> no lock). Sliding it: the phone POWERED
