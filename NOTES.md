@@ -16,6 +16,16 @@
 - Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
   Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
 
+**BOOT MENU BUILT (2026-12-05 ~12:30, commit b01cfc1, NOT yet run on the phone):** shim/menu.c +
+keys.c (SPMI key read moved out of HOLD) + start.S boot_linux + tools/mkchooser.py. Menu: Android / iOS /
+Fastboot / Power off; vol+/- move, power selects, Android after 5 s; bottom line shows img/dtb/initrd
+addresses. Test image shim/out/chooser-stock-touch.img (sha256 4a30ecb3...) = shim + payload-garnet-touch
+(1014 everyday cmdline) + stock global boot.img kernel (raw, 46927700 B at +0x1200000) + its lz4 ramdisk;
+verified offline: Android kernel/ramdisk/os_version byte-identical to stock, SWEETXNU right after _end.
+Next: phone in fastboot (USB debugging is off on the fresh HyperOS) -> `fastboot boot
+shim/out/chooser-stock-touch.img` -> M1/M2 pick Android (expect HyperOS up, slot a unchanged) -> M3 again,
+pick iOS (UDP log 5140, sweet-usbnet-tmp profile like tools/garnet-cycle.sh). Nothing flashed.
+
 **DUAL BOOT PLAN v3 - BOOT MENU (2026-12-05 ~12:00, user's chosen direction; design only, nothing built):**
 The shim becomes a chooser in boot_<android slot>; no GPT/slot/attribute writes ever.
 Facts it rests on: ABL enters the shim like a Linux kernel (EL1, MMU off, x0 = DTB, start.S); kunzite's
