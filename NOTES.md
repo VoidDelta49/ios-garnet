@@ -1,5 +1,14 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**Stock fastboot ROM check (2026-12-05 ~10:30; user's download, CN build, NOT flashed - wrong region):**
+/home/mja/Downloads/iosgarnet/garnet_images_OS3.0.306.0.WNRCNXM_16.0 (anti_version 1 = device anti:1).
+flash_all.sh has NO `fastboot flash partition:N`: it flashes by name (*_ab, super, userdata...), then
+set_active a + reboot -> it CANNOT fix the GUID mismatch (and would wipe data). gpt_both0-5 /
+rawprogram0-5 / patch0-5 in images/ are for EDL (MiFlash EDL, auth). Stock gpt_main4/1/2 match the
+phone's LUN4 (71 parts), LUN1, LUN2 (5 each) exactly; LUN0 differs (phone: opcust + carve: userdata
+smaller + iosroot), so a full EDL factory flash would re-lay LUN0 (wipes Android + iOS). The minimal
+fix stays backup/gpt-restore-20261205 (GPT-only, keeps everything) via an authorized EDL session.
+
 **DUAL BOOT SOFT-BRICK - ROOT CAUSE (2026-12-05 ~10:30, from Qualcomm ABL source QRD-Development/abl):**
 Cold boot did not help. QcomModulePkg/Library/BootLib/PartitionTableUpdate.c: FindBootableSlot() ->
 ValidateSlotGuids(slot) returns EFI_DEVICE_ERROR if boot_<slot> and abl_<slot> have the SAME type GUID
