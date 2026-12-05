@@ -1,0 +1,84 @@
+garnet: touch defaults for everyday use. g14 (1013) brought touch up and the user confirmed the iOS UI
+responds correctly. The bring-up still carried the debug scaffolding of 1005-1012:
+- kt_step() pauses 1.5 s before each step and the self-test / first-transfer halves wait 1.2 s
+  (so the persistent log reached UFS before a risky access): now only with sweettouchdebug=1;
+  the steps are still logged. Saves ~15 s.
+- sweettouchdelay default 45 s -> 12 s (the 45 s kept the GUI and log ahead of accesses that could
+  reset the SoC; none do now).
+- IOVDD (PM6150L GPIO3, Android's regulator-boot-on touch_vddio) is switched on by default;
+  sweettouchiovdd=0 leaves it alone.
+The LOCK TRE, the SN3 vote and both SMMU routes stay (each one is part of the working recipe).
+sweettouchfailreboot stays opt-in (test images only).
+Checked: compiles with CI's exact flags (no errors, 780 warnings as 1013). Not booted yet.
+
+--- a/bsd/dev/kunzite_touch.c
++++ b/bsd/dev/kunzite_touch.c
+@@ -159,6 +159,7 @@
+ 	bool gpi;               /* garnet-1004: SE3 driven through GPI DMA */
+ 	bool iovdd;             /* garnet-1004: sweettouchiovdd=1 may switch IOVDD on */
+ 	bool failed;            /* garnet-1012: the FT bring-up gave up */
++	bool debug;             /* garnet-1014: sweettouchdebug=1 keeps the bring-up pauses */
+ 	unsigned ft_noresp;
+ 	unsigned depth, div, logleft, stale_ms;
+ 	int clk_idx;
+@@ -783,8 +784,14 @@
+ static void
+ kt_step(const char *what)
+ {
+-	printf("SWEET TOUCH: step: %s (pausing 1.5 s first)\n", what);
+-	kt_wait(1500);
++	/*
++	 * garnet-1014: g14 proved every step; the 1.5 s pause (so the persistent log reached UFS before
++	 * a risky access) is now only kept with sweettouchdebug=1. The step is still logged.
++	 */
++	printf("SWEET TOUCH: step: %s%s\n", what, kt.debug ? " (pausing 1.5 s first)" : "");
++	if (kt.debug) {
++		kt_wait(1500);
++	}
+ }
+ 
+ static struct {
+@@ -1211,7 +1218,9 @@
+ 	gw(G_CH_DB(n, 1), lo + GD_RXR + kg.rxw);
+ 	if (!kg.first_ok && !kg.split_done) {
+ 		kg.split_done = true;
+-		kt_wait(1200);          /* lets the persistent log flush before the next step */
++		if (kt.debug) {
++			kt_wait(1200);  /* lets the persistent log flush before the next step */
++		}
+ 		printf("SWEET TOUCH: gpi: RX doorbell survived: rx rp=%#x (wp %#x)\n",
+ 		    gr(G_CH_CNTXT(n, 1) + CX_RP_LO), lo + GD_RXR + kg.rxw);
+ 		gpi_dump("after RX doorbell");
+@@ -1293,7 +1302,9 @@
+ 	    (done & 1u) ? "yes" : "no", err, us, gr(G_CH_CNTXT(n, 0) + CX_RP_LO), lo + GD_TXR + kg.txw,
+ 	    gr(G_EV_CNTXT(n) + CX_RP_LO));
+ 	gpi_dump(what);
+-	kt_wait(1200);
++	if (kt.debug) {
++		kt_wait(1200);
++	}
+ 	return (done & 1u) ? 0 : (err ? err : ETIMEDOUT);
+ }
+ 
+@@ -2214,7 +2225,7 @@
+ static void
+ kt_thread(void *arg, wait_result_t result)
+ {
+-	unsigned delay_s = 45;
++	unsigned delay_s = 12;  /* garnet-1014: was 45 s while the bus accesses could hang the SoC */
+ 	(void)arg;
+ 	(void)result;
+ 	/*
+@@ -2324,7 +2335,11 @@
+ 	(void)PE_parse_boot_argn("sweettouchdiv", &div, sizeof(div));
+ 	(void)PE_parse_boot_argn("sweettouchlog", &logn, sizeof(logn));
+ 	(void)PE_parse_boot_argn("sweettouchstale", &stale_ms, sizeof(stale_ms));
+-	int iovdd = 0, smmu = 2;        /* garnet-1007: SMMU route on by default */
++	/* garnet-1014: IOVDD (PM6150L GPIO3) on by default - g8-g14 showed the write is right and
++	 * needed (Android's touch_vddio is regulator-boot-on); sweettouchiovdd=0 leaves it alone. */
++	int iovdd = 1, smmu = 2, debug = 0;
++	(void)PE_parse_boot_argn("sweettouchdebug", &debug, sizeof(debug));
++	kt.debug = debug != 0;
+ 	(void)PE_parse_boot_argn("sweettouchiovdd", &iovdd, sizeof(iovdd));
+ 	(void)PE_parse_boot_argn("sweettouchsmmu", &smmu, sizeof(smmu));
+ 	kt.iovdd = iovdd == 1;

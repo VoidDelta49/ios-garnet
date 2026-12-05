@@ -2,6 +2,7 @@
 # Unattended garnet touch test cycle: CI kernel -> boot image gN -> RAM boot -> live log -> recovery.
 #   tools/garnet-cycle.sh RUN_ID N "string the kernel must contain" [all|build|boot]
 #     all (default) = build, then boot;  build = stop after the image;  boot = use the existing image.
+#   RELEASE=1 omits the test-only sweettouchfailreboot=1 (everyday image).
 # Nothing is flashed: the phone goes Android -> fastboot (adb reboot bootloader) -> `fastboot boot`.
 # Slot A must read unbootable=no, successful=yes, or nothing is booted.
 # Recovery: a crash (USB 05c6:900e) is read and reset with tools/sahara-crashdump.py quick (needs the
@@ -19,7 +20,9 @@ cd "$(dirname "$0")/.." || exit 9
 DAY=$(date +%Y%m%d)
 LOG=backup/ios-boot-g$N-$DAY.log
 RING=backup/ios-ring-g$N-$DAY.txt
-CMDLINE='debug=0xc serial=3 cpus=8 keepsyms=1 -noprogress rd=ufsroot0 ufsroot=iosroot unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30 sweetfb_stayon=1 ufslogsecs=1 sweettouch=2 sweettouchiovdd=1 sweettouchfailreboot=1 sweetusb=2'
+CMDLINE='debug=0xc serial=3 cpus=8 keepsyms=1 -noprogress rd=ufsroot0 ufsroot=iosroot unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30 sweetfb_stayon=1 ufslogsecs=1 sweettouch=2 sweetusb=2'
+# Test images reboot back to Android when the touch bring-up fails; RELEASE=1 builds the everyday image.
+[ "${RELEASE:-0}" = 1 ] || CMDLINE="$CMDLINE sweettouchfailreboot=1"
 
 say() { echo "== $* ($(date +%T))"; }
 
