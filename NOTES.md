@@ -54,8 +54,8 @@ kg_ddr_kbps/kg_cnoc_kbps exactly; hbb 14 stays right.
 GPU levels: the STOCK HyperOS base DTB (vendor_boot dtb5/dtb6 "Parrot", Adreno710v1; the garnet
 dtbo overlay o0 has no GPU nodes) has 6 speed bins and RPMh levels 416/384/320/256/224/192/128/64/56
 = the driver's kg_gpu_levels. The live DT (dumped under crDroid) differs: 7 bins (+0xac, 816 MHz top)
-and lowered levels (399/348/258/215/167/95/80/47/31) = crDroid's GPU undervolt, NOT stock. Freqs
-876/735 MHz vs the driver's 875/734 (kunzite FDT): harmless.
+and lowered levels (399/348/258/215/167/95/80/47/31) = crDroid's GPU undervolt, NOT stock. Stock
+frequencies (0x342770c0 = 875 MHz, 0x2bbff380 = 734 MHz, ...) also equal the driver's exactly.
 **BLOCKER 1 (code, certain):** step 17 refuses any speed bin but 0xc6 (`kg.speed_bin != 0xc6`,
 kunzite's). Garnet's fuse value is unknown (kgpu=2 prints it). Stock bins 0x00 and 0xc6 have
 identical tables; 0xbe/0xb2/0x8f/0x82 are prefixes of other tops -> needs per-bin tables.

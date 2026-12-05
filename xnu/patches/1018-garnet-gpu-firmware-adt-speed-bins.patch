@@ -1,0 +1,224 @@
+garnet: GPU firmware from the ADT, GPU levels for every speed bin.
+
+Step 1 of the garnet GPU work (NOTES "GPU ON GARNET - STEP 1"): garnet's iosroot has no GPU
+firmware, and files cannot be added to it offline (the phone's HFS+ metadata has moved on since
+research/ios16-root.img was made). And step 17 accepted kunzite's speed bin 0xc6 only.
+- topaz_fw_read() looks first in the ADT: node /chosen/sweet-files, one property per file, named
+  after the path's last component (tools/adt-addfiles.py), via sweet_dt_file() in RedwoodGPU.cpp
+  (IODTPlane /chosen/sweet-files); logs "SWEET FW: <name> from the ADT (<n> bytes)". Without the
+  node: the root filesystem as before.
+- kunzite_adreno.c: kg_bin_levels = every bin of the FDT's qcom,gpu-pwrlevel-bins (garnet stock
+  parrot DTB = kunzite's: 0x00/0xc6 940 MHz, 0xbe 900, 0xb2 844, 0x8f 676, 0x82 612; shared levels
+  below); step 2 picks the fused bin's, step 17 builds the perf table from it and refuses only an
+  unknown bin. KG_PERF_DEFAULT/KG_BUS_DEFAULT (345 MHz, bus 2) hold in every bin.
+Checked: tools/xnu-cc.py with CI 47490156300's flags (system clang): 0 errors, no new warnings.
+
+diff --git a/bsd/dev/kunzite_adreno.c b/bsd/dev/kunzite_adreno.c
+index 53f8991..2e6b03b 100644
+--- a/bsd/dev/kunzite_adreno.c
++++ b/bsd/dev/kunzite_adreno.c
+@@ -39,7 +39,7 @@
+  *     0x80860000, with their level tables (aux data, 16-bit levels).
+  *  2  QFPROM 0x221c8000 (FDT nvmem cells): gpu_speed_bin at +0x119 bits
+  *     5..12, gpu_gaming_bin at +0x130 bit 6, and the FDT pwrlevel bin the
+- *     speed bin selects.
++ *     speed bin selects (its levels are step 17's perf table).
+  *  3  GPU_CC 0x3d90000 (gpucc-parrot.c, FDT): PLL0/PLL1 (Lucid EVO: MODE +0,
+  *     OPMODE +4, STATUS +0xc, L +0x10, ALPHA +0x14, USER_CTL +0x18), the
+  *     XO/GMU/HUB/FF RCGs, the branches, and the CX GDSC 0x9108 / GX GDSC
+@@ -111,8 +111,8 @@
+  *     then gen7_gmu_hfi_start: HFI_CTRL_INIT 1 (kept), HFI_CTRL_STATUS bit
+  *     0 polled for 100 ms. Reports the log, interrupts and HFI queues.
+  *  17 gen7_hfi_start's messages through an uncached alias of the HFI block:
+- *     the perf table (legacy, HFI 2.1; ARC votes from cmd-db, FDT bin 0xc6
+- *     levels), the bus table (BCMs SH0/MC0/ACV and CN0 from cmd-db, FDT
++ *     the perf table (legacy, HFI 2.1; ARC votes from cmd-db, the fused speed
++ *     bin's FDT levels, kg_bin_levels), the bus table (BCMs SH0/MC0/ACV and CN0 from cmd-db, FDT
+  *     LPDDR4X table), IFPC/ACD/BCL off, core fw start; each acked with
+  *     result 0. Undo: the CM3 into reset before step 16's words go back;
+  *     the HFI alias stays mapped until then (step 18 needs it).
+@@ -381,6 +381,31 @@ static const struct { uint32_t off; const char *name; } kg_rcgs[] = {
+ static const struct { unsigned bin, max_mhz, levels; } kg_bins[] = {
+ 	{ 0x00, 940, 9 }, { 0xbe, 900, 9 }, { 0xb2, 844, 8 }, { 0x8f, 676, 6 }, { 0x82, 612, 5 }, { 0xc6, 940, 9 },
+ };
++/*
++ * garnet-1018: every bin's FDT qcom,gpu-pwrlevels, highest first: kHz and RPMh level (qcom,level; no
++ * qcom,cx-level). Same in kunzite's FDT and garnet's stock parrot DTB (OS3.0.304.0 vendor_boot); the
++ * bins differ only at the top. Step 2 picks the fused bin's (was: bin 0xc6 only). In every bin the two
++ * lowest levels are 345 and 295 MHz, so KG_PERF_DEFAULT (2) stays 345 MHz, KG_BUS_DEFAULT (2) its bus.
++ */
++struct kg_gpu_level {
++	uint32_t khz;
++	uint16_t vlvl;
++};
++#define KG_LV_FROM_816 { 816000, 320 }, { 734000, 256 }, { 650000, 224 }, { 600000, 192 }, { 500000, 128 }, \
++	{ 345000, 64 }, { 295000, 56 }
++static const struct {
++	unsigned bin, n;
++	struct kg_gpu_level lv[9];
++} kg_bin_levels[] = {
++	{ 0x00, 9, { { 940000, 416 }, { 875000, 384 }, KG_LV_FROM_816 } },
++	{ 0xc6, 9, { { 940000, 416 }, { 875000, 384 }, KG_LV_FROM_816 } },
++	{ 0xbe, 9, { { 900000, 416 }, { 875000, 384 }, KG_LV_FROM_816 } },
++	{ 0xb2, 8, { { 844000, 384 }, KG_LV_FROM_816 } },
++	{ 0x8f, 6, { { 676000, 256 }, { 650000, 224 }, { 600000, 192 }, { 500000, 128 }, { 345000, 64 }, { 295000, 56 } } },
++	{ 0x82, 5, { { 612000, 224 }, { 600000, 192 }, { 500000, 128 }, { 345000, 64 }, { 295000, 56 } } },
++};
++static const struct kg_gpu_level *kg_gpu_levels;        /* the speed bin's levels (step 2), or NULL */
++static unsigned kg_gpu_nlv;
+ 
+ static uint32_t
+ kg_rd(vm_offset_t base, uint32_t off)
+@@ -689,6 +714,12 @@ kg_step2(void)
+ 	unsigned gaming = (w130 >> 6) & 1u;
+ 	unsigned i;
+ 	kg.speed_bin = bin;
++	for (i = 0; i < sizeof(kg_bin_levels) / sizeof(kg_bin_levels[0]); ++i) {
++		if (kg_bin_levels[i].bin == bin) {
++			kg_gpu_levels = kg_bin_levels[i].lv;
++			kg_gpu_nlv = kg_bin_levels[i].n;
++		}
++	}
+ 	for (i = 0; i < sizeof(kg_bins) / sizeof(kg_bins[0]) && kg_bins[i].bin != bin; ++i) {
+ 	}
+ 	if (i < sizeof(kg_bins) / sizeof(kg_bins[0])) {
+@@ -2091,14 +2122,6 @@ kg_step16(void)
+ #define KG_BCM_CMD(commit, valid, x, y) \
+ 	((uint32_t)(commit) << 30 | (uint32_t)(valid) << 29 | ((uint32_t)(x) & 0x3fffu) << 14 | ((uint32_t)(y) & 0x3fffu))
+ 
+-/* FDT qcom,gpu-pwrlevels-5 (speed bin 0xc6), highest first: kHz and RPMh level (qcom,level); no qcom,cx-level */
+-static const struct {
+-	uint32_t khz;
+-	uint16_t vlvl;
+-} kg_gpu_levels[] = {
+-	{ 940000, 416 }, { 875000, 384 }, { 816000, 320 }, { 734000, 256 }, { 650000, 224 },
+-	{ 600000, 192 }, { 500000, 128 }, { 345000, 64 }, { 295000, 56 },
+-};
+ /* FDT qcom,bus-table-ddr7 (ddr_device_type 7, LPDDR4X) and qcom,bus-table-cnoc, KBps */
+ static const uint32_t kg_ddr_kbps[] = { 0, 781250, 2136718, 3000000, 3972656, 5285156, 6074218, 6671875, 8332031 };
+ static const uint32_t kg_cnoc_kbps[] = { 0, 100 };
+@@ -2247,7 +2270,7 @@ kg_build_tables(void)
+ 	static const uint16_t gmu_vlvl[3] = { 0, 64, 128 };          /* RPMH_REGULATOR_LEVEL_LOW_SVS, _SVS */
+ 	static const uint32_t gmu_khz[3] = { 0, 200000, 500000 };    /* GMU_FREQ_MIN/MAX: no qcom,gmu-freq-table */
+ 	unsigned ngx = kg_arc_levels("gfx.lvl", gx), ncx = kg_arc_levels("cx.lvl", cx), nmx = kg_arc_levels("mx.lvl", mx);
+-	unsigned nlv = sizeof(kg_gpu_levels) / sizeof(kg_gpu_levels[0]);
++	unsigned nlv = kg_gpu_nlv;
+ 	unsigned nddr = sizeof(kg_ddr_kbps) / sizeof(kg_ddr_kbps[0]);
+ 
+ 	if (ngx == 0 || ncx == 0 || nmx == 0) {
+@@ -2447,9 +2470,9 @@ kg_step17(void)
+ 		const char *name;
+ 	} off[] = { { 9, "feature ifpc off" }, { 12, "feature acd off" }, { 11, "feature bcl off" } };
+ 
+-	if (!kg_hfi_up || kg.db == 0 || kg.speed_bin != 0xc6) {
+-		printf("SWEET KGPU: 17 needs steps 1-16 (HFI started in this run, cmd-db, the FDT tables of speed bin 0xc6: "
+-		    "bin %#x)\n", kg.speed_bin);
++	if (!kg_hfi_up || kg.db == 0 || kg_gpu_levels == NULL) {
++		printf("SWEET KGPU: 17 needs steps 1-16 (HFI started in this run, cmd-db, FDT levels for the speed bin: "
++		    "bin %#x %s)\n", kg.speed_bin, kg_gpu_levels != NULL ? "known" : "UNKNOWN");
+ 		return false;
+ 	}
+ 	kg_announce(17, "cmd-db: gfx.lvl, cx.lvl, mx.lvl and the bus BCMs SH0, MC0, ACV, CN0 (kgsl gen7_build_rpmh_tables)");
+@@ -2539,7 +2562,7 @@ out:;
+ #define KG_DCVS_ACK_BLOCK 1u
+ #define KG_DCVS_NONE     0xffu           /* INVALID_DCVS_IDX */
+ #define KG_BW_NO_AB      0xffff0000u     /* adreno_gmu_bus_ab_quantize without a GMU AB vote */
+-#define KG_PERF_DEFAULT  2u              /* gpu_level_num 10 - qcom,initial-pwrlevel 7 - 1: 345 MHz */
++#define KG_PERF_DEFAULT  2u              /* gpu_level_num 10 - qcom,initial-pwrlevel 7 - 1: 345 MHz (every bin) */
+ #define KG_BUS_DEFAULT   2u              /* pwrlevel 7's qcom,bus-freq-ddr7 */
+ #define KG_OOB_GPU_SET   (1u << 30)      /* kgsl gen7_gmu_oob_set(oob_gpu): HOST2GMU_INTR_SET BIT(30 - 2 req) */
+ #define KG_OOB_GPU_ACK   (1u << 31)      /* GMU2HOST_INTR_INFO BIT(31 - req) */
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index d1ad625..9fe9db3 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -17,6 +17,8 @@
+ int topaz_fw_read(const char *path, void **data, size_t *size);
+ void topaz_fw_free(void *data, size_t size);
+ int topaz_root_mounted(void);
++/* iokit/Kernel/arm/RedwoodGPU.cpp (garnet-1018): a file carried in the ADT's /chosen/sweet-files */
++extern size_t sweet_dt_file(const char *name, void *buf, size_t len);
+ 
+ int
+ topaz_root_mounted(void)
+@@ -35,6 +37,29 @@ topaz_fw_read(const char *path, void **data, size_t *size)
+ 
+ 	*data = NULL;
+ 	*size = 0;
++	/*
++	 * garnet-1018: the ADT's copy first (tools/adt-addfiles.py: one property of /chosen/sweet-files
++	 * per file, named after the path's last component), so firmware needs no file on the root
++	 * filesystem; then the root filesystem as before.
++	 */
++	const char *base = path;
++	for (const char *c = path; *c != '\0'; c++) {
++		if (*c == '/') {
++			base = c + 1;
++		}
++	}
++	size_t n = sweet_dt_file(base, NULL, 0);
++	if (n > 0 && n <= (16 << 20)) {
++		buf = kalloc_data((vm_size_t)n, Z_WAITOK | Z_ZERO);
++		if (buf == NULL) {
++			return ENOMEM;
++		}
++		(void)sweet_dt_file(base, buf, n);
++		*data = buf;
++		*size = n;
++		printf("SWEET FW: %s from the ADT (%lu bytes)\n", base, (unsigned long)n);
++		return 0;
++	}
+ 	if (rootvnode == NULLVP) {
+ 		return ENOENT;
+ 	}
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index e25fab5..1cbf444 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -33,6 +33,7 @@
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOLocks.h>
+ #include <IOKit/IOKitKeys.h>
++#include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOUserClient.h>
+@@ -50,6 +51,8 @@ extern "C" void redwood_tl(const char * format, ...) __printflike(1, 2);
+ bool topaz_surface_drawn(SweetSurface * surface, uint64_t milliseconds);
+ 
+ extern "C" {
++/* below (garnet-1018), for bsd/dev/topaz_fw.c */
++size_t sweet_dt_file(const char * name, void * buf, size_t len);
+ /* bsd/dev/redwood_adreno.c ("the GPU kept on"; declared in bsd/sys/redwood_input.h, which is not seen from here) */
+ bool redwood_gpu_ready(void);
+ bool redwood_gpu_identity(void);
+@@ -1364,3 +1367,29 @@ RedwoodGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
+ 	}
+ 	return ret;
+ }
++
++/*
++ * garnet-1018: a file carried in the ADT (tools/adt-addfiles.py: node /chosen/sweet-files, one
++ * property per file, named after its last path component), for topaz_fw_read (bsd/dev/topaz_fw.c):
++ * the GPU firmware then needs no copy on the root filesystem, whose metadata only XNU itself may
++ * change on garnet. Returns the file's size (0: not carried); copies up to len bytes into buf.
++ */
++extern "C" size_t
++sweet_dt_file(const char * name, void * buf, size_t len)
++{
++	IORegistryEntry * files = IORegistryEntry::fromPath("/chosen/sweet-files", gIODTPlane);
++	size_t size = 0;
++
++	if (files == NULL) {
++		return 0;
++	}
++	OSData * blob = OSDynamicCast(OSData, files->getProperty(name));
++	if (blob != NULL) {
++		size = blob->getLength();
++		if (buf != NULL && len > 0) {
++			memcpy(buf, blob->getBytesNoCopy(), size < len ? size : len);
++		}
++	}
++	files->release();
++	return size;
++}
