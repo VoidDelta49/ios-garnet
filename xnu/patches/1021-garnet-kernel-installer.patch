@@ -1,0 +1,512 @@
+garnet: in-kernel installer (sweetinstall=1): files carried in the ADT written into the root FS.
+
+garnet's iosroot changes with every iOS boot (catalog, bitmap, journal), so new files cannot be put
+into the offline image and flashed as changed blocks. This lets XNU's own HFS driver write them.
+- bsd/dev/sweet_install.c: with sweetinstall=1, a kernel thread waits (up to 300 s) for the root
+  to be mounted read-write, then handles /chosen/sweet-install's entries "e000".. in order
+  (tools/adt-addinstall.py): parent directories made; a target that already holds the bytes is
+  left alone; else <path>.sweet-new written, fsynced, mode/uid/gid set; with the backup flag an
+  existing different target is copied to <path>.pre-topaz (unless that exists); then renamed over
+  the target (atomic: launchd keeps its mapped old job cache) and read back. The first failure
+  stops the run (the tool puts launchd.plist last). Each entry's property is dropped from the
+  registry afterwards. Log: "SWEET INSTALL: ...", ends "DONE: n written, m already there" or
+  "STOPPED at entry i".
+- bsd/vfs/vfs_syscalls.c: sweet_kern_mkdir / sweet_kern_rename = mkdir1at / renameat_internal
+  with UIO_SYSSPACE paths (both static there).
+- RedwoodGPU.cpp: sweet_dt_prop(node, name, ...) and sweet_dt_drop(node, name); sweet_dt_file
+  (1018) uses sweet_dt_prop. sweet_ufs.c starts sweet_install_init() after kunzite_adreno_init().
+Checked: tools/xnu-cc.py with CI 47490156300's flags (system clang): 0 errors, no new warnings (an
+injected error inside the file's #if is caught); llvm-nm: sweet_install.o needs only kernel symbols
+plus the four this patch defines.
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+index d1f0949..22ab10b 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -117,6 +117,7 @@ bsd/dev/kunzite_adreno.c			standard
+ bsd/dev/sweet_i2c1.c			standard
+ bsd/dev/sweet_cpufreq.c			standard
+ bsd/dev/topaz_fw.c			standard
++bsd/dev/sweet_install.c			standard
+ bsd/dev/topaz_redwood_audio.c		standard
+ bsd/kern/topaz_sandbox_container.c		standard
+ bsd/dev/sweet_rpmh.c			standard
+diff --git a/bsd/dev/sweet_install.c b/bsd/dev/sweet_install.c
+new file mode 100644
+index 0000000..4a23f38
+--- /dev/null
++++ b/bsd/dev/sweet_install.c
+@@ -0,0 +1,376 @@
++/*
++ * garnet-1021: the in-kernel installer. Files carried in the ADT are written into the root
++ * filesystem by XNU's own HFS driver, once, on a boot with `sweetinstall=1`.
++ *
++ * Why: the phone's iosroot moves on with every iOS boot (catalog, bitmap, journal), so files
++ * cannot be added to the offline image and flashed as changed blocks; only same-size in-place
++ * byte patches were safe. Writes through the running kernel are consistent with the live FS.
++ *
++ * Carrier (tools/adt-addinstall.py): node /chosen/sweet-install, property "count" (u32 N) and
++ * properties "e000".."e<N-1>", each = struct si_hdr, the path (path_len bytes, NUL included,
++ * padded to 4), then data_len bytes of file data.
++ *
++ * Per entry, in order: parent directories made (0755, root:wheel as created by root); if the
++ * target already holds exactly these bytes, it is left alone ("same"); else the data goes to
++ * <path>.sweet-new (fsync, then mode/uid/gid set), with SI_BACKUP an existing different target
++ * is first copied to <path>.pre-topaz (only if that backup does not exist yet), then
++ * <path>.sweet-new is renamed over the target (atomic: a process that has the old file open or
++ * mapped, like launchd its job cache, keeps the old inode), and the target is read back and
++ * compared. The first failure stops the run: later entries (the tool puts launchd.plist last)
++ * are not written. Each entry's ADT property is dropped from the registry once handled.
++ * Log lines start "SWEET INSTALL:".
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/errno.h>
++#include <sys/fcntl.h>
++#include <sys/vnode.h>
++#include <sys/vnode_internal.h>
++#include <sys/mount.h>
++#include <sys/kauth.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <kern/kalloc.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <pexpert/pexpert.h>
++
++void sweet_install_init(void);
++/* iokit/Kernel/arm/RedwoodGPU.cpp: an ADT property through the IODTPlane */
++extern size_t sweet_dt_prop(const char *node, const char *name, void *buf, size_t len);
++extern void sweet_dt_drop(const char *node, const char *name);
++/* bsd/vfs/vfs_syscalls.c (garnet-1021): mkdir and rename with kernel-space paths */
++extern int sweet_kern_mkdir(const char *path, int mode, vfs_context_t ctx);
++extern int sweet_kern_rename(const char *from, const char *to, vfs_context_t ctx);
++extern kern_return_t thread_terminate(thread_t);
++
++#define SI_NODE         "/chosen/sweet-install"
++#define SI_MAGIC        0x31495753u     /* "SWI1" */
++#define SI_BACKUP       0x1u
++#define SI_MAX_FILE     (64u << 20)
++#define SI_MAX_ENTRIES  256u
++#define SI_WAIT_S       300u
++
++struct si_hdr {
++	uint32_t magic, flags, mode, uid, gid, path_len, data_len, reserved;
++};
++
++static int
++si_root_rw(void)
++{
++	return rootvnode != NULLVP && !vfs_isrdonly(vnode_mount(rootvnode));
++}
++
++/* a whole file, or ENOENT; *data is kalloc_data'd (free with kfree_data(*data, *size)) */
++static int
++si_read(const char *path, void **data, size_t *size, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	off_t len = 0;
++	int resid = 0, err;
++
++	*data = NULL;
++	*size = 0;
++	err = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	err = vnode_size(vp, &len, ctx);
++	if (!err && (len < 0 || len > SI_MAX_FILE)) {
++		err = EFBIG;
++	}
++	if (!err && len > 0) {
++		void *buf = kalloc_data((vm_size_t)len, Z_WAITOK);
++		if (buf == NULL) {
++			err = ENOMEM;
++		} else {
++			err = vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)len, 0, UIO_SYSSPACE, IO_NODELOCKED,
++			    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++			if (!err && resid != 0) {
++				err = EIO;
++			}
++			if (err) {
++				kfree_data(buf, (vm_size_t)len);
++			} else {
++				*data = buf;
++				*size = (size_t)len;
++			}
++		}
++	}
++	vnode_close(vp, FREAD, ctx);
++	return err;
++}
++
++/* 1: the file holds exactly these bytes; 0: it differs or is missing */
++static int
++si_same(const char *path, const void *data, size_t len, vfs_context_t ctx)
++{
++	void *old = NULL;
++	size_t olen = 0;
++	int same = 0;
++
++	if (si_read(path, &old, &olen, ctx) == 0) {
++		same = olen == len && (len == 0 || memcmp(old, data, len) == 0);
++		if (old != NULL) {
++			kfree_data(old, olen);
++		}
++	}
++	return same;
++}
++
++/* mkdir -p of path's parents */
++static int
++si_parents(const char *path, vfs_context_t ctx)
++{
++	char dir[MAXPATHLEN];
++	size_t n = strlen(path);
++
++	if (n >= sizeof(dir) || path[0] != '/') {
++		return EINVAL;
++	}
++	for (size_t i = 1; i < n; i++) {
++		if (path[i] != '/') {
++			continue;
++		}
++		memcpy(dir, path, i);
++		dir[i] = '\0';
++		vnode_t vp = NULLVP;
++		if (vnode_lookup(dir, 0, &vp, ctx) == 0) {
++			int isdir = vnode_isdir(vp);
++			vnode_put(vp);
++			if (!isdir) {
++				printf("SWEET INSTALL: %s exists and is not a directory\n", dir);
++				return ENOTDIR;
++			}
++			continue;
++		}
++		int err = sweet_kern_mkdir(dir, 0755, ctx);
++		if (err != 0 && err != EEXIST) {
++			printf("SWEET INSTALL: mkdir %s: error %d\n", dir, err);
++			return err;
++		}
++		printf("SWEET INSTALL: made directory %s\n", dir);
++	}
++	return 0;
++}
++
++/* data into path (created or truncated), synced, then mode and owner */
++static int
++si_write(const char *path, const void *data, size_t len, uint32_t mode, uint32_t uid, uint32_t gid, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int resid = 0, err;
++
++	err = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW, (int)(mode & 07777), 0, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	if (len > 0) {
++		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)data, (int)len, 0, UIO_SYSSPACE, IO_NODELOCKED | IO_UNIT,
++		    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++		if (!err && resid != 0) {
++			err = EIO;
++		}
++	}
++	if (!err) {
++		err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	}
++	if (!err) {
++		struct vnode_attr va;
++
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_mode, mode & 07777);
++		VATTR_SET(&va, va_uid, uid);
++		VATTR_SET(&va, va_gid, gid);
++		err = vnode_setattr(vp, &va, ctx);
++	}
++	vnode_close(vp, FWRITE, ctx);
++	return err;
++}
++
++/* SI_BACKUP: an existing, different target copied to <path>.pre-topaz, unless that exists */
++static int
++si_backup(const char *path, vfs_context_t ctx)
++{
++	char bak[MAXPATHLEN];
++	vnode_t vp = NULLVP;
++	void *old = NULL;
++	size_t olen = 0;
++	int err;
++
++	if (snprintf(bak, sizeof(bak), "%s.pre-topaz", path) >= (int)sizeof(bak)) {
++		return ENAMETOOLONG;
++	}
++	if (vnode_lookup(bak, 0, &vp, ctx) == 0) {
++		vnode_put(vp);
++		printf("SWEET INSTALL: backup %s already there, kept\n", bak);
++		return 0;
++	}
++	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
++		return 0;               /* nothing to keep */
++	}
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_mode);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_gid);
++	err = vnode_getattr(vp, &va, ctx);
++	vnode_put(vp);
++	if (err) {
++		return err;
++	}
++	err = si_read(path, &old, &olen, ctx);
++	if (err) {
++		return err;
++	}
++	err = si_write(bak, old, olen, va.va_mode & 07777, va.va_uid, va.va_gid, ctx);
++	if (old != NULL) {
++		kfree_data(old, olen);
++	}
++	if (!err) {
++		printf("SWEET INSTALL: backup %s (%lu bytes, mode %o, %u:%u)\n", bak, (unsigned long)olen,
++		    va.va_mode & 07777, va.va_uid, va.va_gid);
++	}
++	return err;
++}
++
++/* one entry; 0 = written or already there */
++static int
++si_entry(unsigned i, unsigned *written, unsigned *same, vfs_context_t ctx)
++{
++	char name[8];
++	char path[MAXPATHLEN];
++	char tmp[MAXPATHLEN];
++	struct si_hdr h;
++	size_t plen, n;
++	uint8_t *blob;
++	int err;
++
++	snprintf(name, sizeof(name), "e%03u", i);
++	n = sweet_dt_prop(SI_NODE, name, NULL, 0);
++	if (n < sizeof(h)) {
++		printf("SWEET INSTALL: entry %s missing or short (%lu bytes)\n", name, (unsigned long)n);
++		return EINVAL;
++	}
++	blob = kalloc_data(n, Z_WAITOK);
++	if (blob == NULL) {
++		return ENOMEM;
++	}
++	(void)sweet_dt_prop(SI_NODE, name, blob, n);
++	memcpy(&h, blob, sizeof(h));
++	plen = (h.path_len + 3u) & ~3u;
++	if (h.magic != SI_MAGIC || h.path_len < 2 || h.path_len > sizeof(path) || h.data_len > SI_MAX_FILE ||
++	    sizeof(h) + plen + h.data_len != n || blob[sizeof(h) + h.path_len - 1] != '\0') {
++		printf("SWEET INSTALL: entry %s malformed\n", name);
++		kfree_data(blob, n);
++		return EINVAL;
++	}
++	memcpy(path, blob + sizeof(h), h.path_len);
++	const uint8_t *data = blob + sizeof(h) + plen;
++	err = path[0] == '/' ? 0 : EINVAL;
++	if (!err && si_same(path, data, h.data_len, ctx)) {
++		printf("SWEET INSTALL: %s already holds these %u bytes\n", path, h.data_len);
++		++*same;
++		goto done;
++	}
++	if (!err) {
++		err = si_parents(path, ctx);
++	}
++	if (!err && snprintf(tmp, sizeof(tmp), "%s.sweet-new", path) >= (int)sizeof(tmp)) {
++		err = ENAMETOOLONG;
++	}
++	if (!err) {
++		err = si_write(tmp, data, h.data_len, h.mode, h.uid, h.gid, ctx);
++		if (err) {
++			printf("SWEET INSTALL: write %s: error %d\n", tmp, err);
++		}
++	}
++	if (!err && (h.flags & SI_BACKUP)) {
++		err = si_backup(path, ctx);
++		if (err) {
++			printf("SWEET INSTALL: backup of %s: error %d\n", path, err);
++		}
++	}
++	if (!err) {
++		err = sweet_kern_rename(tmp, path, ctx);
++		if (err) {
++			printf("SWEET INSTALL: rename %s -> %s: error %d\n", tmp, path, err);
++		}
++	}
++	if (!err && !si_same(path, data, h.data_len, ctx)) {
++		printf("SWEET INSTALL: %s reads back different\n", path);
++		err = EIO;
++	}
++	if (!err) {
++		printf("SWEET INSTALL: wrote %s (%u bytes, mode %o, %u:%u)%s\n", path, h.data_len, h.mode & 07777, h.uid,
++		    h.gid, (h.flags & SI_BACKUP) ? ", old one kept as .pre-topaz" : "");
++		++*written;
++	}
++done:
++	kfree_data(blob, n);
++	sweet_dt_drop(SI_NODE, name);
++	return err;
++}
++
++static int si_sleep_chan;
++
++static void
++si_thread(void *arg, wait_result_t result)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	unsigned waited = 0, count = 0, written = 0, same = 0, i;
++	int err = 0;
++
++	(void)arg;
++	(void)result;
++	while (!si_root_rw() && waited < SI_WAIT_S * 1000u) {
++		assert_wait_timeout((event_t)&si_sleep_chan, THREAD_UNINT, 250, 1000 * NSEC_PER_USEC);
++		thread_block(THREAD_CONTINUE_NULL);
++		waited += 250;
++	}
++	if (!si_root_rw()) {
++		printf("SWEET INSTALL: the root filesystem is not mounted read-write after %u s: nothing written\n", SI_WAIT_S);
++		goto out;
++	}
++	if (sweet_dt_prop(SI_NODE, "count", &count, sizeof(count)) != sizeof(count) || count == 0 ||
++	    count > SI_MAX_ENTRIES) {
++		printf("SWEET INSTALL: no install bundle in the ADT (%s count %u): nothing written\n", SI_NODE, count);
++		goto out;
++	}
++	printf("SWEET INSTALL: root read-write after %u ms; %u entries\n", waited, count);
++	for (i = 0; i < count; i++) {
++		err = si_entry(i, &written, &same, ctx);
++		if (err) {
++			break;
++		}
++	}
++	if (err) {
++		printf("SWEET INSTALL: STOPPED at entry %u (error %d): %u written, %u already there; entries after it NOT "
++		    "written\n", i, err, written, same);
++	} else {
++		printf("SWEET INSTALL: DONE: %u written, %u already there, of %u; they take effect at the next boot\n",
++		    written, same, count);
++	}
++out:
++	(void)thread_terminate(current_thread());
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
++void
++sweet_install_init(void)
++{
++	int on = 0;
++	thread_t thread;
++
++	if (!PE_parse_boot_argn("sweetinstall", &on, sizeof(on)) || on != 1) {
++		return;
++	}
++	if (kernel_thread_start(si_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++		printf("SWEET INSTALL: sweetinstall=1: the ADT's bundle goes into the root filesystem once it is read-write\n");
++	} else {
++		printf("SWEET INSTALL: kernel_thread_start failed\n");
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 01947f5..ad31057 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -53,6 +53,7 @@ extern void sweet_sample_start(void);
+ extern void sweet_keys_init(void);
+ extern void kunzite_touch_init(void);
+ extern void kunzite_adreno_init(void);
++extern void sweet_install_init(void);
+ extern void sweet_usb_probe(void);
+ 
+ #define REG_CAP         0x00
+@@ -849,6 +850,7 @@ sweet_ufs_init(void)
+ 	 */
+ 	sweet_usb_probe();
+ 	kunzite_adreno_init();  /* kgpu=N: Adreno 710 bring-up steps (0971, 0972), off by default */
++	sweet_install_init();   /* sweetinstall=1: the ADT's file bundle into the root FS (garnet-1021) */
+ 	return 0;
+ }
+ 
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 90e68bb..70fba61 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -14579,3 +14579,26 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
+ 
+ 	return error;
+ }
++
++/*
++ * garnet-1021: mkdir and rename for kernel code, paths in kernel memory (bsd/dev/sweet_install.c,
++ * the in-kernel installer); the same paths as the mkdir(2) and rename(2) system calls.
++ */
++int sweet_kern_mkdir(const char *path, int mode, vfs_context_t ctx);
++int sweet_kern_rename(const char *from, const char *to, vfs_context_t ctx);
++
++int
++sweet_kern_mkdir(const char *path, int mode, vfs_context_t ctx)
++{
++	struct vnode_attr va;
++
++	VATTR_INIT(&va);
++	VATTR_SET(&va, va_mode, mode & ACCESSPERMS);
++	return mkdir1at(ctx, CAST_USER_ADDR_T(path), &va, AT_FDCWD, UIO_SYSSPACE);
++}
++
++int
++sweet_kern_rename(const char *from, const char *to, vfs_context_t ctx)
++{
++	return renameat_internal(ctx, AT_FDCWD, CAST_USER_ADDR_T(from), AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
++}
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 1cbf444..e179764 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -51,8 +51,10 @@ extern "C" void redwood_tl(const char * format, ...) __printflike(1, 2);
+ bool topaz_surface_drawn(SweetSurface * surface, uint64_t milliseconds);
+ 
+ extern "C" {
+-/* below (garnet-1018), for bsd/dev/topaz_fw.c */
++/* below (garnet-1018), for bsd/dev/topaz_fw.c; garnet-1021: any node, and dropping a property */
+ size_t sweet_dt_file(const char * name, void * buf, size_t len);
++size_t sweet_dt_prop(const char * node, const char * name, void * buf, size_t len);
++void sweet_dt_drop(const char * node, const char * name);
+ /* bsd/dev/redwood_adreno.c ("the GPU kept on"; declared in bsd/sys/redwood_input.h, which is not seen from here) */
+ bool redwood_gpu_ready(void);
+ bool redwood_gpu_identity(void);
+@@ -1377,7 +1379,28 @@ RedwoodGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
+ extern "C" size_t
+ sweet_dt_file(const char * name, void * buf, size_t len)
+ {
+-	IORegistryEntry * files = IORegistryEntry::fromPath("/chosen/sweet-files", gIODTPlane);
++	return sweet_dt_prop("/chosen/sweet-files", name, buf, len);
++}
++
++/*
++ * garnet-1021: the same for any ADT node (the installer's /chosen/sweet-install), and a way to drop
++ * a property once used, which frees its copy in the registry (install entries are up to 16 MB).
++ */
++extern "C" void
++sweet_dt_drop(const char * node, const char * name)
++{
++	IORegistryEntry * e = IORegistryEntry::fromPath(node, gIODTPlane);
++
++	if (e != NULL) {
++		e->removeProperty(name);
++		e->release();
++	}
++}
++
++extern "C" size_t
++sweet_dt_prop(const char * node, const char * name, void * buf, size_t len)
++{
++	IORegistryEntry * files = IORegistryEntry::fromPath(node, gIODTPlane);
+ 	size_t size = 0;
+ 
+ 	if (files == NULL) {

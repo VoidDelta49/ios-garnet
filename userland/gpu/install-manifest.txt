@@ -1,0 +1,14 @@
+# The GPU userland on iosroot through the in-kernel installer (xnu 1021, sweetinstall=1):
+#   tools/mk-topaz-launchd.py <phone's launchd.plist> userland/gpu/out/install/launchd.plist
+#   tools/adt-addinstall.py shim/out/garnet-ios-gpufw.adt shim/out/garnet-ios-gpufw-install.adt \
+#       userland/gpu/install-manifest.txt
+# Sources: out/ci = the userland CI artifact (gh run download RUN -n topaz-userland -D userland/gpu/out/ci).
+# Install order: the kernel stops at the first failure, so launchd.plist (the switch-over) is last.
+# SOURCE                                 DEST                                   MODE UID GID
+out/ci/topaz/lib/libOSMesa.8.dylib        /topaz/lib/libOSMesa.8.dylib           0644 0 0
+out/ci/topaz/lib/libtopaz-gl.dylib        /topaz/lib/libtopaz-gl.dylib           0644 0 0
+out/ci/topaz/lib/libtopaz-inject.dylib    /topaz/lib/libtopaz-inject.dylib       0644 0 0
+out/ci/topaz/bin/backboardd               /topaz/bin/backboardd                  0755 0 0
+out/ci/tools/eagl-check                   /topaz/bin/eagl-check                  0755 0 0
+out/ci/tools/kunzite-agent                /topaz/bin/kunzite-agent               0755 0 0
+out/install/launchd.plist                 /System/Library/xpc/launchd.plist      0644 0 0 backup

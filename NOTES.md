@@ -29,6 +29,28 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**STEP 3 = KERNEL INSTALLER (user's choice, 2026-12-05 ~17:00), written, NOT pushed/built/booted:**
+- **xnu 1021** (bsd/dev/sweet_install.c + vfs_syscalls.c sweet_kern_mkdir/rename + RedwoodGPU.cpp
+  sweet_dt_prop/drop + sweet_ufs.c hook): `sweetinstall=1` -> once the root is read-write, the
+  ADT's /chosen/sweet-install entries are written by XNU's HFS: mkdir -p, <path>.sweet-new +
+  fsync + mode/owner, optional backup <path>.pre-topaz, atomic rename over the target, read-back
+  compare; identical targets skipped; first failure stops; "SWEET INSTALL: DONE/STOPPED" line.
+  xnu-cc clean (injected error caught), llvm-nm: only kernel symbols + the patch's own four.
+- tools/adt-addinstall.py (manifest -> ADT), tools/mk-topaz-launchd.py (phone's launchd.plist ->
+  backboardd ProgramArguments [/topaz/bin/backboardd] + com.kunzite.agent job /topaz/bin/kunzite-agent,
+  TCP 8022; diff checked: only those 2 keys), userland/gpu/install-manifest.txt (7 files:
+  /topaz/lib/{libOSMesa.8,libtopaz-gl,libtopaz-inject}.dylib, /topaz/bin/{backboardd,eagl-check,
+  kunzite-agent}, /System/Library/xpc/launchd.plist last with backup). Phone's plist = research
+  image's (sha 8a89318e...). shim/out/garnet-ios-gpufw-install.adt = 16611916 B (sha 4408eda0...).
+- Planned boots (each RAM-only; the install boot WRITES iosroot = ask the user first):
+  I1 install: g21 + gpufw-install ADT + g18d cmdline + `sweetinstall=1` -> expect "DONE: 7 written".
+  G1 check: g21 + gpufw ADT + g18d + `kgpu=21 kgpu_keep=1 gl=0` (UI on the CPU, agent up) ->
+     `curl http://192.168.7.2:8022/run?a=/topaz/bin/eagl-check&a=soft` then without `soft` (Adreno);
+     both must end "THE TABLE WORKS".
+  G2 GPU UI: same without gl=0 -> "topaz: backboardd starts WITH DYLD_INSERT_LIBRARIES",
+     "RedwoodGPU: client backboardd", submissions climbing.
+  Rollback: gl=0 (no file change); or a later install entry restoring launchd.plist.pre-topaz.
+
 **P3 = KEEP MODE ON GARNET (2026-12-05 ~16:40, RAM boot shim/out/shim-boot-p3.img, sha 534243bf...,
 g20 + garnet-ios-gpufw.adt + g18d cmdline + `kgpu=24 kgpu_keep=1`): GPU KEPT, RedwoodGPU PUBLISHED
 (observed).** Log backup/ios-boot-p3-20261205.log. Root mounted after 250 ms -> run starts, 0 ms
