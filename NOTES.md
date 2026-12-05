@@ -29,6 +29,22 @@
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 - **GPU phase started (2026-12-05 evening)**: step-1 findings in "GPU ON GARNET - STEP 1" right below.
 
+**P3 = KEEP MODE ON GARNET (2026-12-05 ~16:40, RAM boot shim/out/shim-boot-p3.img, sha 534243bf...,
+g20 + garnet-ios-gpufw.adt + g18d cmdline + `kgpu=24 kgpu_keep=1`): GPU KEPT, RedwoodGPU PUBLISHED
+(observed).** Log backup/ios-boot-p3-20261205.log. Root mounted after 250 ms -> run starts, 0 ms
+pauses; logo gauge found the logo at 140,404 800x1596 (kunzite geometry, address-consistent) and
+went green. Steps 1-21 as P2b. **23 (K2) THE GPU'S OWN BUFFERS WORK**: 12 rounds 16 KB..4 MB at GPU
+0x40_0000_0000 -> scattered pages 0x90e7c8000.. (above 4 GiB), 0 samples wrong, two at once, remap
+"THE GPU WROTE THE NEW PAGES (the TLB was told)", 34 MB, tables 27/28. **24 (K3) THE GPU RUNS
+SUBMISSIONS**: 1 IB (fence 1 in 100 us), 2 IBs (fence 2), 400 submissions fences 3..402 in order,
+last after 780 us, ring wrapped once. "24 of 24 steps done; 54 writes to undo"; **THE GPU IS KEPT**
+(GX on, OOB_GPU held, HFI up, CP out of secure mode), **"RedwoodGPU published: the msm DRM user
+client for Mesa (selectors 0x40-0x4c, 0x7e)"**. kept 0 s: gx gdsc 0xf8222800, rbbm_status 0x1,
+rptr=wptr 4524, hw_fault 0, fence 402/402, uche_gmem_range 0 (as kunzite). iOS normal (touch,
+SpringBoard), 0 panic/fault. kept 60 s: same state (gx on, rptr=wptr 4524, hw_fault 0). (The
+watcher's END pattern matched "kept 0 s"; a 5-min listener followed for the 60 s reports.) => Kernel side complete on garnet; what is missing is the userland
+on iosroot (plan step 3).
+
 **P2b = THE ADRENO 710 RUNS ON GARNET (2026-12-05 16:21:22, RAM boot shim/out/shim-boot-p2b.img,
 sha 871188d6..., g20 = CI 47497526597 @ 578edb0 = 1018+1019+1020, garnet-ios-gpufw.adt, g18d
 cmdline + `kgpu=21 kgpu_delay=90 kgpu_hold=10`): ALL 21 STEPS PASS, UNDO CLEAN, iOS KEEPS RUNNING
