@@ -24,6 +24,20 @@
   OUT` and flash OUT to boot of crDroid's slot (every OTA/update overwrites boot -> rewrap).
   New iOS kernel/payload: `shim/build.sh PAYLOAD` -> cp out/Image out/Image-touch-menu -> mkchooser.
 
+**COMBO FIXED (2026-12-05 13:57-14:10):** user OK -> `fastboot flash iosroot
+backup/iosroot-patches/launchd-capture-off.simg` 13:56:59 OKAY (8 KB, 0.001 s). research/ios16-root.img got
+the same 2 blocks (asserted the old bytes first) so it still equals the phone. RAM boot g16s 13:57:06:
+iOS fine; Power+Vol-up ~1.5 s -> InCallService draws (SWEET SURF creates) -> USER: SLIDER APPEARS; after
+Cancel apps open. Power alone: 1st press = lock (backboardd sends display off, "ignored (sweetfb_stayon)"),
+2nd press = lock screen (user). New in the log: SpringBoard AKS sel 8 -> 0xe00002c7 (unsupported) per
+combo, no visible effect.
+DO NOT drop sweetfb_stayon on garnet: g16b (= g16 cmdline minus sweetfb_stayon, chooser-stock-g16b.img,
+RAM boot 14:07:11) -> grey screen, touch never came up, first Power press -> black -> Qualcomm crashdump
+(05c6:900e 14:09:03, user reset it before tools/sahara-crashdump.py ran). [guess] the boot-time display
+off/on now reaches setPanelOn/setPanelLevel (topaz/kunzite panel path) and that faults on garnet. A
+screen-off for garnet needs a software-only blank (no panel writes): kernel patch, not a cmdline change.
+boot_a keeps g16 (with stayon).
+
 **SIDE-BUTTON COMBO ROOT CAUSE (2026-12-05 ~13:50, symbolized samples):** new tools/dsc-sym.py
 symbolizes sampler/CRASH lines against the split 20H392 cache (root image loop-mounted read-only via
 `udisksctl loop-setup -r -f research/ios16-root.img` + `udisksctl mount -b /dev/loopN -o ro` ->
