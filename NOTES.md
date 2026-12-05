@@ -1,5 +1,15 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**RECOVERY PLAN (2026-12-05 ~11:05, user accepted data loss + the 21 blank LUN4 partitions):** global
+fastboot ROM /home/mja/Downloads/iosgarnet/garnet_global_images_OS3.0.304.0.WNRMIXM_16.0 (anti 1). Checked:
+30 images CRC-OK vs crclist (+ xbl_ramdump), 5 sparse images structurally complete (super = 9 GiB);
+flash_all.sh = same commands as CN, no partition:N, no lock; stock gpt_main1-5 identical (name/LBA) to
+the phone except LUN0 (userdata carve + iosroot); stock LUN4 type GUIDs = 09:25 backup (boot_a 20117f86,
+abl_a bd6928a1, *_b 77036cd4) except bk41_a/b; boot attrs 0 = ABL first-boot path -> slot a. Commands,
+from the ROM dir, phone in fastboot, one at a time: (1) fastboot flash partition:4 images/gpt_both4.bin
+(2) fastboot flash partition:1 images/gpt_both1.bin (3) fastboot flash partition:2 images/gpt_both2.bin
+(4) ./flash_all.sh (in a terminal tab, not a tool call that can time out). LUN0, LUN3, LUN5 untouched.
+
 **Verification (2026-12-05 ~10:50):** Xiaomi's real ABL (ROM images/abl.elf, LZMA section at 0x1078 ->
 966856 B, decompressed with python lzma FORMAT_ALONE) contains: "ValidateSlotGuids: BootableSlot %s does
 not have valid guids", "Boot lun: %x and BootableSlot: %s do not match", "Failed to load image from
