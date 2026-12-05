@@ -1,0 +1,344 @@
+garnet: safe display off/on, read-only display/SMMU diagnostics, opt-in panel commands (DCS).
+
+Observed 2026-12-05: g16 without sweetfb_stayon (g16b) hung right at iOS's first display-off
+request (USB log stops there, grey screen; a Power press later -> Qualcomm crashdump). On garnet the
+kernel's RAM is all above 4 GiB (ADT dram-base 0x900000000), so fDsiBuf (mask < 4 GiB) cannot be a
+valid DSI DMA address, and the DMA address register is 32 bits wide. The off path then ran the
+in-place fade (7 read-modify-write passes over the uncached splash frame).
+- Display off: one black fill of the scanout frame, then idle (sweetfb_offfill=0: the old fade).
+  The power request is logged on entry ("SWEET FB: power request off/on from <proc>").
+- DCS packets: legacy fDsiBuf only if it is really below 4 GiB; sweetdcs=1 uses the last page of
+  the splash region (0xb8000000 + 0x2b00000 - 0x1000), which the bootloader's display SMMU route
+  maps (to be confirmed by the diagnostics below); sweetdcs=0: never. Device mapping, 32-bit stores.
+  Panel off/on = DCS 0x28/0x29 (brightness 0 first); sweetdcs_sleep=1 adds 0x10/0x11. No packet
+  buffer -> setPanelOn does nothing (no sleeps).
+- dispDiag (sweetdispdiag=0: off), read only: DSI0 cmd registers; apps SMMU SMR/S2CR for the display
+  stream 0x800 (smmu_sde_unsec, live FDT iommus <0x800 0x402>); if it translates, a 4K stage-1 walk
+  of the context bank's tables for the splash start and the splash tail page.
+Garnet panel facts (live FDT, active panel qcom,mdss_dsi_n16_36_0d_0a_dsc_vid, OLED, video mode,
+DSC): off = 05 28 (21 ms) + 05 10 (120 ms); brightness = 39 51 HI LO (bl-inverted-dbv: MSB first),
+DBV 8..0x7ff normal, 0x7ff+ HBM.
+Checked: tools/xnu-cc.py syntax check with CI g15's flags (system clang): no errors, no warnings.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -133,6 +133,7 @@
+ #define SWEET_FB_LAYERS                 4
+ #define SWEET_FB_FADE_STEPS             30      /* ~0.5 s at 60 Hz */
+ #define SWEET_FB_MAX_NITS               500     /* IOMFBBrightnessLevel at panel DBV 0x7ff */
++#define SWEET_FB_SPLASH_SIZE            0x2b00000u      /* parrot cont_splash_region (garnet/kunzite live FDT) */
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_NOTIFY_VSYNC           5
+ #define SWEET_FB_VSYNC_US               16667
+@@ -243,6 +244,16 @@
+ 	volatile uint8_t *fDsi;
+ 	IOBufferMemoryDescriptor *fDsiBuf;
+ 	uint64_t      fDsiBufPhys;
++	/*
++	 * garnet-1016: where the DSI command DMA reads packets. Legacy: fDsiBuf, only if it really
++	 * is below 4 GiB (the DMA address register is 32 bits). sweetdcs=1: the last page of the
++	 * splash region, which the bootloader's display SMMU route (sid 0x800) maps.
++	 */
++	volatile uint8_t *fDsiPkt;
++	uint64_t      fDsiPktPhys;
++	bool          fDsiPktDevice;  /* fDsiPkt is a device mapping: 32-bit stores, no cache ops */
++	bool          fDsiSleep;      /* sweetdcs_sleep=1: also DCS 0x10/0x11 (panel sleep) */
++	void          dispDiag(void);
+ 	IOLock       *fBlLock;
+ 	uint32_t      fBlLevel;       /* panel DBV 1..0x7ff, kept while the display is off */
+ 	uint32_t      fBlSent;        /* last level sent to the panel */
+@@ -424,12 +435,35 @@
+ 	fDsiBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+ 	    kIODirectionInOut | kIOMemoryPhysicallyContiguous, page_size, 0x00000000fffff000ull);
+ 	fDsiBufPhys = fDsiBuf ? fDsiBuf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
++	{
++		int dcs = -1, sleep = 0;
++		(void)PE_parse_boot_argn("sweetdcs", &dcs, sizeof(dcs));
++		(void)PE_parse_boot_argn("sweetdcs_sleep", &sleep, sizeof(sleep));
++		fDsiSleep = sleep != 0;
++		fDsiPkt = NULL;
++		fDsiPktPhys = 0;
++		fDsiPktDevice = false;
++		if (dcs == 1 && fPhys != 0) {
++			uint64_t pa = (uint64_t)fPhys + SWEET_FB_SPLASH_SIZE - 0x1000u;
++			fDsiPkt = (volatile uint8_t *)ml_io_map((vm_offset_t)pa, 0x1000);
++			fDsiPktPhys = fDsiPkt != NULL ? pa : 0;
++			fDsiPktDevice = fDsiPkt != NULL;
++		} else if (dcs != 0 && fDsiBuf != NULL && fDsiBufPhys != 0 && fDsiBufPhys < 0x100000000ull) {
++			fDsiPkt = (volatile uint8_t *)fDsiBuf->getBytesNoCopy();
++			fDsiPktPhys = fDsiBufPhys;
++		}
++		IOLog("SWEET FB: DCS packets: sweetdcs=%d iobmd %#llx -> %s %#llx%s\n", dcs,
++		    (unsigned long long)fDsiBufPhys, fDsiPkt == NULL ? "none (no panel commands)" :
++		    fDsiPktDevice ? "splash tail" : "iobmd", (unsigned long long)fDsiPktPhys,
++		    fDsiSleep ? ", sleep in/out" : "");
++	}
+ 	fBlLock = IOLockAlloc();
+ 	fBlLevel = 0x133;                       /* panel init level (stock DT) */
+ 	fBlSent = ~0u;
+ 	fBlCall = thread_call_allocate(&AppleCLCD::blWork, this);
+ 	if (fDsi != NULL) {
+ 		IOLog("SWEET FB: DSI0 ctrl %#x, brightness via DCS 0x51\n", *(volatile uint32_t *)(fDsi + 0x004));
++		dispDiag();
+ 		setProperty("IOMFBBrightnessLevel", (unsigned long long)(200u << 16), 32);
+ 		/*
+ 		 * Off unless sweetbl=1: with a backlight service CoreBrightness also
+@@ -615,6 +649,33 @@
+ 		if (fb->fVig0 != NULL && fb->fScanPhys != fb->fBootSrc) {
+ 			fb->scanFrom(fb->fBootSrc, fb->fBootStride);
+ 		}
++		/*
++		 * garnet-1016: one black fill, then idle (sweetfb_offfill=0: the old in-place fade,
++		 * which halves every pixel of the uncached frame 7 times; on garnet the display-off
++		 * that ran it was followed by a hang, g16b 2026-12-05).
++		 */
++		static int offfill = -1;
++		if (offfill < 0) {
++			offfill = 1;
++			(void)PE_parse_boot_argn("sweetfb_offfill", &offfill, sizeof(offfill));
++		}
++		if (offfill) {
++			bool first = fb->fFadeStep == 0;
++			fb->fFadeStep = 7;
++			IOLockUnlock(fb->fLock);
++			if (first) {
++				IOLog("SWEET FB: off: filling black\n");
++				for (uint32_t y = 0; y < fb->fHeight; y++) {
++					volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
++					for (uint32_t x = 0; x < fb->fWidth; x++) {
++						row[x] = 0;
++					}
++				}
++				IOLog("SWEET FB: off: black\n");
++			}
++			sender->setTimeoutUS(SWEET_FB_VSYNC_US);
++			return;
++		}
+ 		/* Fade out: halve every channel each vsync, then black, then idle. */
+ 		uint32_t step = fb->fFadeStep;
+ 		if (step <= 6) {
+@@ -1032,7 +1093,7 @@
+ bool
+ AppleCLCD::dsiDcsLong(const uint8_t *payload, uint32_t len)
+ {
+-	if (fDsi == NULL || fDsiBuf == NULL || len > 60) {
++	if (fDsi == NULL || fDsiPkt == NULL || len > 60) {
+ 		return false;
+ 	}
+ 	uint8_t hdr[4] = { (uint8_t)len, (uint8_t)(len >> 8), 0x39, 0xc0 };   /* long write, last|long */
+@@ -1042,17 +1103,30 @@
+ bool
+ AppleCLCD::dsiSend(const uint8_t hdr[4], const uint8_t *payload, uint32_t len)
+ {
+-	if (fDsi == NULL || fDsiBuf == NULL || len > 60) {
++	if (fDsi == NULL || fDsiPkt == NULL || len > 60) {
+ 		return false;
+ 	}
+-	uint8_t *p = (uint8_t *)fDsiBuf->getBytesNoCopy();
+ 	uint32_t size = (4 + len + 3) & ~3u;
+-	memset(p, 0xff, 64);
+-	memcpy(p, hdr, 4);
+-	if (len) {
+-		memcpy(p + 4, payload, len);
++	{
++		uint8_t pkt[64];
++		memset(pkt, 0xff, sizeof(pkt));
++		memcpy(pkt, hdr, 4);
++		if (len) {
++			memcpy(pkt + 4, payload, len);
++		}
++		if (fDsiPktDevice) {
++			/* device memory: aligned 32-bit stores only */
++			for (uint32_t i = 0; i < sizeof(pkt); i += 4) {
++				uint32_t w;
++				memcpy(&w, pkt + i, 4);
++				*(volatile uint32_t *)(fDsiPkt + i) = w;
++			}
++			__asm__ volatile ("dsb sy" ::: "memory");
++		} else {
++			memcpy((void *)(uintptr_t)fDsiPkt, pkt, sizeof(pkt));
++			sweet_dcache_clean((vm_offset_t)(uintptr_t)fDsiPkt, 64);
++		}
+ 	}
+-	sweet_dcache_clean((vm_offset_t)(uintptr_t)p, 64);
+ 	uint32_t ctrl = dsi_rd(fDsi, 0x004), trig = dsi_rd(fDsi, 0x084);
+ 	if ((trig & 7) != 4) {
+ 		dsi_wr(fDsi, 0x084, (trig & ~7u) | 4);  /* DMA trigger: software */
+@@ -1060,7 +1134,7 @@
+ 	dsi_wr(fDsi, 0x004, ctrl | 4 | 1);              /* CMD_MODE_EN | DSI_EN */
+ 	dsi_wr(fDsi, 0x110, dsi_rd(fDsi, 0x110) | 1);   /* clear CMD_DMA_DONE */
+ 	dsi_wr(fDsi, 0x15c, 0);                          /* no test pattern */
+-	dsi_wr(fDsi, 0x048, (uint32_t)fDsiBufPhys);
++	dsi_wr(fDsi, 0x048, (uint32_t)fDsiPktPhys);     /* < 4 GiB by construction (start) */
+ 	dsi_wr(fDsi, 0x04c, size);
+ 	uint32_t dma = dsi_rd(fDsi, 0x03c);
+ 	/*
+@@ -1087,7 +1161,7 @@
+ 		if (told++ < 6) {
+ 			IOLog("SWEET FB: DSI cmd %#x not done on cpu %d: ctrl %#x trig %#x dma %#x int %#x status %#x err %#x buf %#llx\n",
+ 			    hdr[0], cpu_number(), dsi_rd(fDsi, 0x004), dsi_rd(fDsi, 0x084), dsi_rd(fDsi, 0x03c),
+-			    dsi_rd(fDsi, 0x110), dsi_rd(fDsi, 0x008), dsi_rd(fDsi, 0x0c4), (unsigned long long)fDsiBufPhys);
++			    dsi_rd(fDsi, 0x110), dsi_rd(fDsi, 0x008), dsi_rd(fDsi, 0x0c4), (unsigned long long)fDsiPktPhys);
+ 		}
+ 	}
+ 	dsi_wr(fDsi, 0x110, dsi_rd(fDsi, 0x110) | 1);
+@@ -1105,15 +1179,146 @@
+  * last frame); on = 0x11 sleep out, 120 ms, 0x29 display on (the caller
+  * then sends the brightness).
+  */
++/*
++ * garnet-1016: read-only display diagnostics, once at start (sweetdispdiag=0: off).
++ * DSI0 command registers, then the apps SMMU route of the display stream (sid 0x800,
++ * smmu_sde_unsec: the bootloader's preserved handoff SMR) and, if it translates, a walk
++ * of its context bank's tables for the splash start and the splash tail page.
++ */
++#define SWEET_SMMU_PA           0x15000000u
++#define SWEET_SMMU_SIZE         0x00100000u
++#define SWEET_DISP_SID          0x800u
++
++static uint64_t
++sweet_phys_rd64(uint64_t pa)
++{
++	vm_offset_t va = ml_io_map((vm_offset_t)(pa & ~0xfffull), 0x1000);
++	return va ? *(volatile uint64_t *)(va + (pa & 0xff8u)) : ~0ull;
++}
++
++/* stage-1 AArch64 4K-granule walk; returns the output address or ~0 */
++static uint64_t
++sweet_smmu_walk(uint64_t ttbr, uint32_t tcr, uint64_t va, int *level_out)
++{
++	uint32_t t0sz = tcr & 0x3fu, tg0 = (tcr >> 14) & 3u;
++	if (tg0 != 0 || t0sz < 16 || t0sz > 39) {
++		*level_out = -2;        /* not a 4K-granule table this walk understands */
++		return ~0ull;
++	}
++	uint32_t vabits = 64 - t0sz;
++	int level = 4 - (int)((vabits - 12 + 8) / 9);
++	uint64_t table = ttbr & 0x0000fffffffff000ull;
++	for (; level <= 3; level++) {
++		uint32_t shift = 12 + 9 * (3 - level);
++		uint64_t desc = sweet_phys_rd64(table + ((va >> shift) & 0x1ffu) * 8);
++		*level_out = level;
++		if (desc == ~0ull || (desc & 1) == 0) {
++			return ~0ull;
++		}
++		uint64_t out = desc & 0x0000fffffffff000ull;
++		if (level == 3 || (desc & 3) == 1) {
++			uint64_t blk = (1ull << shift) - 1;
++			return (out & ~blk) | (va & blk);
++		}
++		table = out;
++	}
++	return ~0ull;
++}
++
++void
++AppleCLCD::dispDiag(void)
++{
++	int on = 1;
++	(void)PE_parse_boot_argn("sweetdispdiag", &on, sizeof(on));
++	if (!on || fDsi == NULL) {
++		return;
++	}
++	IOLog("SWEET DISP: dsi hw %#x ctrl %#x status %#x vid %#x cmd_dma %#x dma_addr %#x dma_len %#x trig %#x int %#x err %#x\n",
++	    dsi_rd(fDsi, 0x000), dsi_rd(fDsi, 0x004), dsi_rd(fDsi, 0x008), dsi_rd(fDsi, 0x00c),
++	    dsi_rd(fDsi, 0x03c), dsi_rd(fDsi, 0x048), dsi_rd(fDsi, 0x04c), dsi_rd(fDsi, 0x084),
++	    dsi_rd(fDsi, 0x110), dsi_rd(fDsi, 0x0c4));
++	vm_offset_t sm = ml_io_map(SWEET_SMMU_PA, SWEET_SMMU_SIZE);
++	if (!sm) {
++		IOLog("SWEET DISP: smmu map failed\n");
++		return;
++	}
++	uint32_t cr0 = *(volatile uint32_t *)(sm + 0x0), id0 = *(volatile uint32_t *)(sm + 0x20);
++	uint32_t id1 = *(volatile uint32_t *)(sm + 0x24);
++	uint32_t nsmr = id0 & 0xffu, ncb = id1 & 0xffu;
++	uint32_t psize = (id1 & (1u << 31)) ? 0x10000u : 0x1000u, npage = 1u << (((id1 >> 28) & 7u) + 1u);
++	int slot = -1;
++	uint32_t smr = 0, s2cr = 0;
++	for (uint32_t i = 0; i < nsmr && i < 128u; i++) {
++		uint32_t r = *(volatile uint32_t *)(sm + 0x800u + 4u * i);
++		uint32_t id = r & 0xffffu, m = (r >> 16) & 0x7fffu;
++		if ((r >> 31) && ((id ^ SWEET_DISP_SID) & ~m & 0x7fffu) == 0) {
++			slot = (int)i;
++			smr = r;
++			s2cr = *(volatile uint32_t *)(sm + 0xc00u + 4u * i);
++			break;
++		}
++	}
++	IOLog("SWEET DISP: smmu sCR0 %#x ID0 %#x ID1 %#x page %#x x%u sid %#x slot %d smr %#x s2cr %#x\n",
++	    cr0, id0, id1, psize, npage, SWEET_DISP_SID, slot, smr, s2cr);
++	if (slot < 0) {
++		IOLog("SWEET DISP: sid %#x has no SMR: unmatched streams %s\n", SWEET_DISP_SID,
++		    (cr0 & (1u << 10)) ? "fault" : "bypass");
++		return;
++	}
++	uint32_t type = (s2cr >> 16) & 3u, cb = s2cr & 0xffu;
++	if (type != 0u) {
++		IOLog("SWEET DISP: sid %#x s2cr type %u (%s)\n", SWEET_DISP_SID, type, type == 1u ? "bypass" : "fault");
++		return;
++	}
++	if (cb >= ncb || (uint64_t)(npage + cb + 1u) * psize > SWEET_SMMU_SIZE) {
++		IOLog("SWEET DISP: CB%u outside the map\n", cb);
++		return;
++	}
++	vm_offset_t c = sm + (vm_offset_t)npage * psize + (vm_offset_t)cb * psize;
++	vm_offset_t gr1 = sm + psize;
++	uint32_t sctlr = *(volatile uint32_t *)(c + 0x0), tcr = *(volatile uint32_t *)(c + 0x30);
++	uint64_t ttbr0 = *(volatile uint64_t *)(c + 0x20);
++	uint32_t cbar = *(volatile uint32_t *)(gr1 + 4u * cb), cba2r = *(volatile uint32_t *)(gr1 + 0x800u + 4u * cb);
++	IOLog("SWEET DISP: CB%u sctlr %#x tcr %#x ttbr0 %#llx cbar %#x cba2r %#x fsr %#x far %#llx\n", cb, sctlr, tcr,
++	    (unsigned long long)ttbr0, cbar, cba2r, *(volatile uint32_t *)(c + 0x58),
++	    (unsigned long long)*(volatile uint64_t *)(c + 0x60));
++	if (!(sctlr & 1u)) {
++		IOLog("SWEET DISP: CB%u translation off: DMA uses physical addresses\n", cb);
++		return;
++	}
++	uint64_t probe[2] = { (uint64_t)fPhys, (uint64_t)fPhys + SWEET_FB_SPLASH_SIZE - 0x1000u };
++	for (int i = 0; i < 2; i++) {
++		int lvl = -1;
++		uint64_t out = sweet_smmu_walk(ttbr0, tcr, probe[i], &lvl);
++		IOLog("SWEET DISP: CB%u va %#llx -> %s %#llx (level %d)\n", cb, (unsigned long long)probe[i],
++		    out == ~0ull ? "UNMAPPED" : "pa", (unsigned long long)out, lvl);
++	}
++}
++
+ void
+ AppleCLCD::setPanelOn(bool on)
+ {
+ 	uint8_t first[4] = { (uint8_t)(on ? 0x11 : 0x28), 0, 0x05, 0x80 };
+ 	uint8_t second[4] = { (uint8_t)(on ? 0x29 : 0x10), 0, 0x05, 0x80 };
+ 	bool done = true;
++	if (fDsiPkt == NULL) {
++		return;         /* garnet-1016: no packet buffer, nothing to send (and no sleeps) */
++	}
+ 	if (!on) {
+ 		setPanelLevel(0);
+ 	}
++	if (!fDsiSleep) {
++		/*
++		 * garnet-1016: display off/on only (0x28/0x29). The panel keeps its registers; sleep
++		 * in (0x10) may need the vendor init sequence on the way back (sweetdcs_sleep=1).
++		 */
++		uint8_t one[4] = { (uint8_t)(on ? 0x29 : 0x28), 0, 0x05, 0x80 };
++		IOLockLock(fBlLock);
++		done = dsiSend(one, NULL, 0);
++		IOLockUnlock(fBlLock);
++		IOLog("SWEET FB: panel display %s: %s\n", on ? "on" : "off", done ? "done" : "NO DONE");
++		return;
++	}
+ 	IOLockLock(fBlLock);
+ 	done &= dsiSend(first, NULL, 0);
+ 	IOLockUnlock(fBlLock);
+@@ -1661,6 +1866,11 @@
+ 	case kSweetFBRequestPowerChange:
+ 		if (args->scalarInputCount >= 1) {
+ 			bool off = args->scalarInput[0] == 0;
++			{
++				char who[32];
++				proc_selfname(who, sizeof(who));
++				IOLog("SWEET FB: power request %s from %s\n", off ? "off" : "on", who);
++			}
+ 			/*
+ 			 * topaz: sweetfb_stayon=1 ignores display-off requests (auto-lock)
+ 			 * while there are no buttons or touch to wake the panel again.
