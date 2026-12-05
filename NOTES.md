@@ -26,8 +26,9 @@
 
 **Settings -> General -> Shut Down SHOWS THE SLIDER (2026-12-05 ~13:25, user, g16 from boot_a, unplugged):**
 So SpringBoard's power-down UI works; what fails is the side-button path (Power+Vol combo -> InCallService/SOS
--> no UI -> SpringBoard wedged, apps stop launching; Power alone -> no lock). Not yet tested: sliding it
-(expected with 1015: reboot(2) halt -> PE_halt_restart -> PSCI SYSTEM_OFF -> phone off).
+-> no UI -> SpringBoard wedged, apps stop launching; Power alone -> no lock). Sliding it: the phone POWERED
+OFF (user, ~13:30) = 1015's PE_halt_restart -> PSCI SYSTEM_OFF works. Exits from iOS now: Settings ->
+General -> Shut Down (clean power off) and Power + Vol-up 3 s (clean restart to the menu).
 
 **g16 = 1015 WORKS (2026-12-05 13:15-13:18, RAM boot of shim/out/chooser-stock-g16.img, sha 11de82ad...):**
 CI 47481474697 success; payload-g16 everyday cmdline (RELEASE=1); shim/out/Image-g16-menu wrapped with the
