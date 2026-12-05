@@ -1,0 +1,75 @@
+name: userland
+
+# The GPU userland for iOS 16 (arm64), built on GitHub's macOS runner (it needs xcrun's iphoneos SDK):
+#   topaz/lib/libOSMesa.8.dylib      Mesa 25.0.7, freedreno (msm KMD through RedwoodGPU) + softpipe
+#   topaz/lib/libtopaz-gl.dylib      EAGLContext's table over OSMesa
+#   topaz/lib/libtopaz-inject.dylib  loads libtopaz-gl into backboardd (20H392 addresses)
+#   topaz/bin/backboardd             wrapper, execs /usr/libexec/backboardd (glue plan 3.6 way 2)
+#   usr/libexec/backboardd.way1      wrapper for way 1 (stock binary moved to /usr/libexec/real/)
+#   tools/eagl-check                 the table through iOS's own OpenGL ES (`soft` = softpipe)
+#   tools/kunzite-agent              the HTTP agent (:8022), agent/entitlements.plist
+# Everything is signed ad hoc; SHA256SUMS covers the tree. Manual runs only:
+#   gh workflow run userland.yml --ref garnet
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: userland-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install bison ninja
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos -f clang
+          python3 --version
+
+      - name: Cache the Mesa build
+        uses: actions/cache@v4
+        with:
+          path: userland/build-mesa
+          key: mesa-25.0.7-${{ hashFiles('userland/mesa/**') }}-v1
+
+      - name: Mesa (libOSMesa)
+        run: |
+          userland/mesa/mk-mesa-mac.sh || { tail -50 userland/build-mesa/meson-setup.log userland/build-mesa/ninja.log 2>/dev/null; exit 1; }
+
+      - name: topaz GL, inject, backboardd wrappers, eagl-check
+        run: |
+          userland/gpu/mk-topaz-gl.sh
+          cp userland/gpu/out/backboardd userland/gpu/out/backboardd.way2
+          BBD_REAL=/usr/libexec/real/backboardd userland/gpu/mk-topaz-gl.sh
+          cp userland/gpu/out/backboardd userland/gpu/out/backboardd.way1
+
+      - name: Agent
+        run: agent/build.sh ios
+
+      - name: Collect
+        run: |
+          set -euo pipefail
+          D=dist
+          mkdir -p $D/topaz/lib $D/topaz/bin $D/usr/libexec $D/tools
+          cp userland/build-mesa/out/libOSMesa.8.dylib userland/gpu/out/libtopaz-gl.dylib \
+             userland/gpu/out/libtopaz-inject.dylib $D/topaz/lib/
+          cp userland/gpu/out/backboardd.way2 $D/topaz/bin/backboardd
+          cp userland/gpu/out/backboardd.way1 $D/usr/libexec/backboardd.way1
+          cp userland/gpu/out/eagl-check $D/tools/eagl-check
+          cp agent/out/kunzite-agent.ios $D/tools/kunzite-agent
+          for f in $(find $D -type f); do
+            echo "== $f"; otool -L "$f" | tail -n +2; codesign -dv "$f" 2>&1 | grep -E "Identifier|Signature" || true
+          done
+          (cd $D && find . -type f | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
+          git rev-parse HEAD > $D/COMMIT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: topaz-userland
+          path: dist
+          if-no-files-found: error
