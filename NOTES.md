@@ -16,6 +16,27 @@
 - Next (user's choice): re-root / reinstall crDroid if wanted; resume iOS testing via RAM boot.
   Dual boot needs a design that switches slots through set_active/bootctl, not attributes.
 
+**DUAL BOOT PLAN v2 (2026-12-05 ~11:45, proposed, nothing done yet):**
+Facts: (a) stock flash_all wrote every firmware pair as *_ab, so slot B firmware = slot A (observed in
+flash_all.sh; mdtpsecapp_a/b not flashed, blank on both). (b) garnet has recovery_a/recovery_b (100 MiB);
+the ROM's recovery.img is a v4 boot image like the shim (17 MiB) -> restorable from
+garnet_global_images_OS3.0.304.0.WNRMIXM_16.0/images/recovery.img. (c) AOSP hardware/qcom/bootctrl
+boot_control.cpp (main) set_active_boot_slot swaps the type GUIDs of every _a/_b pair (primary+backup,
+CRC, commit) and sets the XBL boot LUN via gpt_utils_set_xbl_boot_partition = same invariant as ABL's
+SwitchPtnSlots; mark_boot_successful = attributes only. Xiaomi's HAL binary not checked (inferred same).
+Option A (preferred): iOS shim in recovery_<android slot>. Enter iOS = `reboot recovery` (KernelSU button
+/ adb) or Power+Vol-up; any normal reboot = Android. No GPT/slot writes at all. Costs: no stock
+recovery (sideload/Settings factory reset need it -> flash a recovery back temporarily); a BCB
+"boot-recovery" left in misc would loop into iOS (check; the shim could clear it). Unverified: that
+Xiaomi ABL loads recovery_x for the v4 shim + vendor_boot like `fastboot boot` does.
+Option B: shim in boot_<other>, switch with `fastboot set_active` or `bootctl set-active-boot-slot`
+(never raw attributes). Return needs PC (fastboot set_active) or 7 failed retries. Every OTA/crDroid
+install writes the other slot -> redo.
+Order: (1) RAM-boot shim-boot-garnet-touch.img to check iosroot/firmware after the recovery;
+(2) with OK: flash shim -> recovery_a, `fastboot reboot recovery`, then normal reboot must reach
+Android; revert = flash ROM recovery.img; (3) crDroid later: its install switches slot and may flash
+recovery -> re-flash shim into recovery of the new Android slot afterwards; root (KernelSU) for the button.
+
 The sections below are the history of 2026-12-05, newest first.
 
 **RECOVERY PLAN (2026-12-05 ~11:05, user accepted data loss + the 21 blank LUN4 partitions):** global
