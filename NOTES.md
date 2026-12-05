@@ -35,6 +35,15 @@
   agent :8022). RAM image shim/out/shim-boot-g2.img; boot-menu image shim/out/chooser-stock-g21gpu.img
   (sha eaf48038..., NOT flashed: boot_a still g18d). Off switch: `gl=0` (G1 image).
 
+**HANDOFF (2026-12-05 ~18:10, agent near its usage limit):** 1022 pushed (d2d34dc), xnu CI
+47505168799 running. Next: `SUB='s/sweetfb_hz=30/sweetfb_hz=60/' NEED="default surface"
+tools/garnet-gpu-image.sh 47505168799 22 g3 "kgpu=21 kgpu_keep=1 glframes=1"` (env ADT= picks
+another ADT; default shim/out/garnet-ios-gpufw.adt), then phone to fastboot and
+`END='RedwoodGPU: client backboardd' tools/garnet-boot-watch.sh shim/out/shim-boot-g3.img g3`
+(log backup/ios-boot-g3-DATE.log). Check: "SWEET FB: GPU path: default surface", redwood-gl
+"f N ... in place, copied" lines (want 0 copied into display surfaces), frame us; ask the user
+about tearing/glitches/wallpaper (what they expected; same on the CPU UI?). boot_a still g18d.
+
 **G2 ISSUES (user, 2026-12-05 ~17:30): poor frame rate, tearing in some UI elements, some graphical
 glitches, wallpapers do not render. ANALYSIS of backup/ios-boot-g2-20261205.log (observed):**
 - CoreAnimation swaps between surface 2 (its own, 1220x2712 bpr 5120) and **surface 1 = the panel
