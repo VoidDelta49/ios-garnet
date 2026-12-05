@@ -1,0 +1,169 @@
+garnet: smooth display-off fade, panel brightness ramp with DCS, diagnostics after the USB log is up.
+
+Observed 2026-12-05 (RAM boots of g17 = 1016): no hang with either off path (g17a black fill,
+g17f the old in-place fade); the old fade looked slow and choppy (user). The splash frame is mapped
+write-combined: writes are fast, reads crawl, and the old fade read the whole 13 MB frame 7 times.
+g16b's hang was most likely the DSI command DMA from fDsiBuf (above 4 GiB, address truncated to 32
+bits: its log has no "panel level 0: NO DONE", which a missing buffer prints at once); 1016 refuses
+such a buffer.
+- sweetfb_offmode: 0 (default) = smooth fade: one read of the frame into a cached buffer (allocated
+  at start), then 12 vsync steps that only write (64-bit stores), then black. 1 = black fill.
+  2 = the old in-place fade.
+- With DCS packets (sweetdcs=1): display off = brightness ramp level -> 0 in 10 steps ~25 ms apart,
+  DCS 0x28, then the frame goes black; display on = redraw, 50 ms, DCS 0x29, brightness back.
+- The DCS-packet line and dispDiag (SWEET DISP) are repeated at the first display power request:
+  start() runs before the USB log is up, so its lines never reached the host.
+Checked: tools/xnu-cc.py syntax check with CI g15's flags (system clang): no errors, no warnings.
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -134,6 +134,8 @@
+ #define SWEET_FB_FADE_STEPS             30      /* ~0.5 s at 60 Hz */
+ #define SWEET_FB_MAX_NITS               500     /* IOMFBBrightnessLevel at panel DBV 0x7ff */
+ #define SWEET_FB_SPLASH_SIZE            0x2b00000u      /* parrot cont_splash_region (garnet/kunzite live FDT) */
++#define SWEET_FB_SOFT_FADE_STEPS        12      /* garnet-1017: software fade, one step per vsync */
++#define SWEET_FB_RAMP_STEPS             10      /* garnet-1017: panel brightness ramp before display off */
+ #define SWEET_FB_NOTIFY_TYPES           8
+ #define SWEET_FB_NOTIFY_VSYNC           5
+ #define SWEET_FB_VSYNC_US               16667
+@@ -254,6 +256,8 @@
+ 	bool          fDsiPktDevice;  /* fDsiPkt is a device mapping: 32-bit stores, no cache ops */
+ 	bool          fDsiSleep;      /* sweetdcs_sleep=1: also DCS 0x10/0x11 (panel sleep) */
+ 	void          dispDiag(void);
++	IOBufferMemoryDescriptor *fFadeSnap;    /* garnet-1017: cached copy of the frame for the fade */
++	void          panelRamp(uint32_t level);
+ 	IOLock       *fBlLock;
+ 	uint32_t      fBlLevel;       /* panel DBV 1..0x7ff, kept while the display is off */
+ 	uint32_t      fBlSent;        /* last level sent to the panel */
+@@ -456,6 +460,8 @@
+ 		    (unsigned long long)fDsiBufPhys, fDsiPkt == NULL ? "none (no panel commands)" :
+ 		    fDsiPktDevice ? "splash tail" : "iobmd", (unsigned long long)fDsiPktPhys,
+ 		    fDsiSleep ? ", sleep in/out" : "");
++		fFadeSnap = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
++		    (vm_size_t)fRowBytes * fHeight, page_size);
+ 	}
+ 	fBlLock = IOLockAlloc();
+ 	fBlLevel = 0x133;                       /* panel init level (stock DT) */
+@@ -654,12 +660,51 @@
+ 		 * which halves every pixel of the uncached frame 7 times; on garnet the display-off
+ 		 * that ran it was followed by a hang, g16b 2026-12-05).
+ 		 */
+-		static int offfill = -1;
+-		if (offfill < 0) {
+-			offfill = 1;
+-			(void)PE_parse_boot_argn("sweetfb_offfill", &offfill, sizeof(offfill));
++		/*
++		 * garnet-1017 sweetfb_offmode: 0 (default) = smooth fade: the frame is copied once into
++		 * a cached buffer (one slow read of the write-combined splash frame), then each vsync
++		 * writes a darker copy (writes only), then black. 1 = black fill only. 2 = the old
++		 * in-place fade (7 read-modify-write passes, slow and choppy on garnet). With panel
++		 * commands (sweetdcs=1) the panel itself was ramped down and switched off before this
++		 * runs, so a black fill is enough.
++		 */
++		static int offmode = -1;
++		if (offmode < 0) {
++			offmode = 0;
++			(void)PE_parse_boot_argn("sweetfb_offmode", &offmode, sizeof(offmode));
++		}
++		if (offmode == 0 && fb->fFadeSnap != NULL && fb->fDsiPkt == NULL) {
++			uint32_t step = fb->fFadeStep;
++			if (step <= SWEET_FB_SOFT_FADE_STEPS) {
++				fb->fFadeStep = step + 1;
++			}
++			IOLockUnlock(fb->fLock);
++			uint8_t *snap = (uint8_t *)fb->fFadeSnap->getBytesNoCopy();
++			if (step == 0) {
++				for (uint32_t y = 0; y < fb->fHeight; y++) {
++					memcpy(snap + (uint64_t)y * fb->fRowBytes,
++					    (const void *)(fb->fPixels + (uint64_t)y * fb->fRowBytes), (size_t)fb->fWidth * 4);
++				}
++			} else if (step <= SWEET_FB_SOFT_FADE_STEPS) {
++				uint64_t m = 256u * (SWEET_FB_SOFT_FADE_STEPS - step) / SWEET_FB_SOFT_FADE_STEPS;
++				for (uint32_t y = 0; y < fb->fHeight; y++) {
++					const uint64_t *in = (const uint64_t *)(snap + (uint64_t)y * fb->fRowBytes);
++					volatile uint64_t *o = (volatile uint64_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
++					for (uint32_t x = 0; x < fb->fWidth / 2; x++) {
++						uint64_t p = in[x];
++						uint64_t lo = (((p & 0x00ff00ff00ff00ffull) * m) >> 8) & 0x00ff00ff00ff00ffull;
++						uint64_t hi = ((((p >> 8) & 0x00ff00ff00ff00ffull) * m) >> 8) & 0x00ff00ff00ff00ffull;
++						o[x] = lo | (hi << 8);
++					}
++				}
++				if (step == SWEET_FB_SOFT_FADE_STEPS) {
++					IOLog("SWEET FB: off: faded to black\n");
++				}
++			}
++			sender->setTimeoutUS(SWEET_FB_VSYNC_US);
++			return;
+ 		}
+-		if (offfill) {
++		if (offmode != 2) {
+ 			bool first = fb->fFadeStep == 0;
+ 			fb->fFadeStep = 7;
+ 			IOLockUnlock(fb->fLock);
+@@ -1295,6 +1340,16 @@
+ 	}
+ }
+ 
++/* garnet-1017: brightness from level down to 0 in SWEET_FB_RAMP_STEPS steps, ~25 ms apart */
++void
++AppleCLCD::panelRamp(uint32_t level)
++{
++	for (uint32_t i = 1; i <= SWEET_FB_RAMP_STEPS; i++) {
++		setPanelLevel(level * (SWEET_FB_RAMP_STEPS - i) / SWEET_FB_RAMP_STEPS);
++		IOSleep(25);
++	}
++}
++
+ void
+ AppleCLCD::setPanelOn(bool on)
+ {
+@@ -1871,6 +1926,18 @@
+ 				proc_selfname(who, sizeof(who));
+ 				IOLog("SWEET FB: power request %s from %s\n", off ? "off" : "on", who);
+ 			}
++			{
++				/* garnet-1017: start()'s lines come before the USB log is up; repeat them once */
++				static bool again;
++				if (!again) {
++					again = true;
++					IOLog("SWEET FB: DCS packets %s %#llx (iobmd %#llx)%s\n",
++					    fFB->fDsiPkt == NULL ? "none" : fFB->fDsiPktDevice ? "splash tail" : "iobmd",
++					    (unsigned long long)fFB->fDsiPktPhys, (unsigned long long)fFB->fDsiBufPhys,
++					    fFB->fDsiSleep ? ", sleep in/out" : "");
++					fFB->dispDiag();
++				}
++			}
+ 			/*
+ 			 * topaz: sweetfb_stayon=1 ignores display-off requests (auto-lock)
+ 			 * while there are no buttons or touch to wake the panel again.
+@@ -1882,17 +1949,26 @@
+ 			}
+ 			IOLockLock(fFB->fLock);
+ 			bool changed = off != fFB->fPowerOff;
+-			if (changed) {
++			bool hw = fFB->fDsiPkt != NULL;
++			if (changed && !(off && hw)) {
+ 				fFB->fPowerOff = off;
+ 				fFB->fFadeStep = 0;
+ 				fFB->fDirty = true;     /* on: redraw the latest frame */
+ 			}
+ 			uint32_t level = fFB->fBlLevel;
+ 			IOLockUnlock(fFB->fLock);
+-			if (changed && fFB->fDsi != NULL) {
++			if (changed && hw) {
+ 				if (off) {
++					/* garnet-1017: the panel fades (brightness ramp), goes dark, then the frame */
++					fFB->panelRamp(level);
+ 					fFB->setPanelOn(false);
++					IOLockLock(fFB->fLock);
++					fFB->fPowerOff = true;
++					fFB->fFadeStep = 0;
++					fFB->fDirty = true;
++					IOLockUnlock(fFB->fLock);
+ 				} else {
++					IOSleep(50);    /* a vsync redraws the latest frame before the panel shows it */
+ 					fFB->setPanelOn(true);
+ 					fFB->fBlSent = level;
+ 					fFB->setPanelLevel(level);
