@@ -1,5 +1,15 @@
 # >>> garnet branch (Redmi Note 13 Pro 5G, SM7435) - READ FIRST (2026-12-03) <<<
 
+**DUAL BOOT prep (2026-12-05 09:25, read-only so far):** phone in Android slot a, KernelSU root. slotswitch
+status: boot_a ACTIVE prio 3 tries 6 successful bootable; boot_b inactive prio 3 tries 7 successful
+bootable; iosroot present (LBA 107611904..124389370). Slot B firmware is the OLD ROM's: 23 of 31 A/B
+pairs differ (abl aop aop_config bluetooth cpucp devcfg featenabler hyp imagefv keymaster mdtpsecapp
+modem qupfw shrm tz uefi uefisecapp vbmeta vbmeta_system vendor_boot xbl xbl_config xbl_ramdump) ->
+copy-slot needed. Backup: backup/full-20261205-092503 (garnet-dualboot.sh backup: all LUN GPTs,
+persist, modemst1/2, fsg, fsc, boot/vendor_boot/dtbo/vbmeta(_system) both slots) + slot-b-before-copy/
+(the 23 slot-B images copy-slot would overwrite). Planned (needs the user's OK): copy-slot (typed
+COPY), flash-shim shim/out/shim-boot-garnet-touch.img -> boot_b, module zip -> KernelSU, reboot-ios.
+
 **BOOT g15 (2026-12-05 09:12:59, 1014, unattended): touch up 46 s after `fastboot boot` (g14: 97 s).**
 CI run 47458319434. IOVDD switched on with no boot-arg (default now), no step pauses, LOCK + first
 transfer OK, chip 0x56/0x72 FW 0x37, polling. **Everyday image: shim/out/shim-boot-garnet-touch.img**
